@@ -54,7 +54,7 @@ Tempo total: cerca de 30 minutos, uma única vez. Faça tudo logado na **conta G
 
 ## Parte 5 – Cadastrar vendedores e ativar o relatório
 1. Na aba **VENDEDORES**, preencha uma linha por pessoa: e-mail Gmail, nome e **SIM** na coluna ativo. Para bloquear alguém, troque para **NÃO**; o bloqueio vale em até 5 minutos.
-   Para representante comercial **PJ**, escreva **PJ** na coluna `vinculo` (coluna E). Em branco = CLT. Veja "Representantes PJ (versão 8)".
+   Para representante comercial **PJ**, escreva **PJ** na coluna `vinculo` (coluna E). Em branco = CLT. Veja "Representantes PJ (versão 8)". Para distribuidor, veja "Distribuidor (versão 9)".
 2. No menu **App Vendas**, clique em **2. Ativar relatório (seg a sex, exceto feriados)**. O relatório chega todo dia às 7h para os e-mails da aba CONFIG (`RELATORIO_EMAILS`). Para incluir o sócio, separe os e-mails com vírgula. Para mudar o horário, altere `HORA_RELATORIO` e ative de novo.
 3. Para testar: **App Vendas > Enviar relatório de HOJE (teste)**. Mostra os registros feitos hoje até o momento, com "[TESTE]" no assunto, e não grava na aba RESUMO_DIARIO. **Enviar relatório D-1 agora** reenvia o relatório de ontem.
 
@@ -126,19 +126,35 @@ Quem tem **PJ** na coluna `vinculo` da aba VENDEDORES usa o app como ferramenta 
 3. **Planilha:** a coluna `vinculo` aparece sozinha na aba VENDEDORES no primeiro acesso de alguém ao app (ou pelo menu **App Vendas > Atualizar estrutura da planilha**).
 4. **Cadastrar o representante:** nova linha em VENDEDORES com e-mail Gmail, nome, **SIM** em ativo e **PJ** em vinculo.
 
-## Cadastro do cliente e envio à Central (versão 9)
+## Distribuidor (versão 9)
+Quem tem **DISTRIBUIDOR** na coluna `vinculo` vê o mesmo app do representante PJ, com uma diferença: o pedido fechado vai para a **central dele**, e não para o comercial da Villa.
+
+- Coluna `central_whatsapp` (F) da aba VENDEDORES: número com DDD, **só dígitos**, ex.: `16999998888`.
+- O botão passa a ser **Enviar pedido para a minha central**. O mesmo envio fica no histórico do cliente. O botão de envio ao cliente continua igual.
+- Sem número, ou com número incompleto, o app mostra um aviso e **não** usa a central da Villa. O pedido fica salvo e pode ser enviado depois pelo histórico do cliente.
+- O pedido continua indo para a aba **PEDIDOS**, e o resultado aparece no painel Equipe e no relatório D-1, no bloco de representantes PJ e distribuidores.
+- Para trocar o número, basta alterar a planilha: vale em até 5 minutos, na próxima abertura do app.
+
+### Atualizar da versão 8 para a 9 (nesta ordem)
+1. **Servidor:** cole o `apps-script/Code.gs` novo e publique com **Implantar > Gerenciar implantações > lápis > Nova versão**.
+2. **App:** publique os arquivos da raiz na branch `main`. O topo passa a mostrar "v9".
+3. **Planilha:** menu **App Vendas > Atualizar estrutura da planilha** cria a coluna `central_whatsapp`.
+4. **Cadastro:** linha nova em VENDEDORES com e-mail Gmail, nome, **SIM**, perfil em branco, **DISTRIBUIDOR** e o número da central. Só depois dos passos 1 e 2: o servidor antigo trataria o distribuidor como CLT, e o app antigo mandaria o pedido para o comercial da Villa.
+
+## Cadastro do cliente e envio à Central (versão 10)
 - Vale para CLT e PJ. Na tela do cliente, o cartão **Cadastro na Central** abre o cadastro completo: nome fantasia, CNPJ, razão social, responsável, CPF, endereço de entrega, cidade, horário de recebimento, telefone, e-mail, Instagram e Facebook.
 - Pode ser salvo incompleto. Quando não falta nenhum campo obrigatório, aparece **Enviar cadastro à Central**, que abre o WhatsApp do número `whatsappComercial` (`precos.js`) com os dados, o nome do vendedor e a data. O vendedor ainda precisa tocar em enviar no WhatsApp.
 - Na primeira venda de um cliente, a tela final da visita também leva ao cadastro.
 - **Código do cliente:** quando a Central devolve o código, o vendedor registra no mesmo cartão. O servidor grava código, data, vendedor, tipo de venda e nome na base de comissão, a mesma aba que recebe as respostas do formulário de clientes. Assim o formulário deixa de ser necessário para clientes.
 - **Regras da gravação:** o cálculo usa a primeira linha de cada código. Se o código já existe, o app não grava de novo e avisa quando ele é de outro vendedor. Só altera linhas que o próprio app criou (marca `APP VENDAS` em OBSERVAÇÕES). O nome gravado é o da aba VENDEDORES, em maiúsculas: use o mesmo nome que já aparece na base.
+- **Distribuidor:** o cadastro vai para a central dele (`central_whatsapp`), nunca para a da Villa. Não há código do cliente nem gravação na base de comissão.
 - Os dados do cadastro ficam na coluna oculta `json` da aba CLIENTES. São dados pessoais (CPF): restrinja quem acessa a planilha.
 
-### Atualizar da versão 8 para a 9 (nesta ordem)
+### Atualizar para a versão 10 (nesta ordem)
 1. **Servidor:** cole o novo `apps-script/Code.gs` em **Extensões > Apps Script**, salve e vá em **Implantar > Gerenciar implantações > lápis > Versão: Nova versão > Implantar**.
 2. **Planilha:** recarregue, use **App Vendas > Atualizar estrutura da planilha** e, na aba CONFIG, cole em `BASE_COMISSAO` o link da planilha que recebe as respostas do formulário. Vazia, nada é gravado na base e os códigos ficam pendentes.
 3. **App Vendas > Testar ligação com a base de comissão** (só leitura).
-4. **App:** publique os arquivos da raiz na branch `main`. O topo passa a mostrar "v9".
+4. **App:** publique os arquivos da raiz na branch `main`. O topo passa a mostrar "v10".
 5. Se algum código foi digitado antes disso: **App Vendas > Registrar códigos pendentes na base de comissão**.
 
 ## Atualizar preços
