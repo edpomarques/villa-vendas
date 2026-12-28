@@ -3,6 +3,9 @@
  * Guarda os dados na planilha (abas KM, CLIENTES, VISITAS, PEDIDOS, METAS), as fotos no Google Drive
  * e envia o relatório D-1 por e-mail.
  *
+ * v8: coluna "vinculo" na aba VENDEDORES. PJ = representante comercial autônomo: usa o app para clientes,
+ * pedidos e agenda, sem KM, rota, pontos, GPS nem controle diário de atividade (evita sinais de vínculo de emprego).
+ *
  * Primeiro uso: menu "App Vendas" > "1. Configurar planilha" (ou rode a função setup).
  */
 const TZ = 'America/Sao_Paulo';
@@ -32,13 +35,13 @@ const CAB = {
     'produto', 'embalagem', 'quantidade', 'preco_embalagem', 'subtotal', 'total_pedido', 'volumes_pedido', 'condicoes',
     'vigencia_precos', 'atualizado_em'],
   METAS: ['mes', 'email', 'vendedor', 'meta_valor_rs', 'meta_visitas', 'meta_clientes_novos'],
-  VENDEDORES: ['email', 'nome', 'ativo', 'perfil'],
+  VENDEDORES: ['email', 'nome', 'ativo', 'perfil', 'vinculo'],
   CONFIG: ['chave', 'valor']
 };
 const COLS = { km: 'KM', clientes: 'CLIENTES', visitas: 'VISITAS' };
 const ATIVO = /^(sim|s|true|ativo|1)$/i;
 const PERIOD = { diario: 'Diário', '2xsem': '2x por semana', semanal: 'Semanal', quinzenal: 'Quinzenal', mensal: 'Mensal' };
-const SCHEMA = '4';
+const SCHEMA = '5';
 /** Gamificação (v7): valores padrão das chaves da aba CONFIG. */
 const REGRAS_PADRAO = { META_ABORDAGENS_DIA: '4', PONTOS_VISITA: '1', PONTOS_REGISTRO_COMPLETO: '1', PONTOS_VENDA: '3', PONTOS_ROTA_100: '2', RAIO_GPS_M: '300' };
 
@@ -104,8 +107,11 @@ function garantirAba(n, ss) {
     const jc = CAB[n].indexOf('json');
     if (jc >= 0) sh.hideColumns(jc + 1);
   } else {
-    // planilhas antigas: completa colunas novas no fim do cabeçalho
-    const w = sh.getLastColumn();
+    // planilhas antigas: completa colunas novas no fim do cabeçalho (mede a linha 1, não os dados:
+    // ex.: "PJ" digitado na coluna E de VENDEDORES antes da migração)
+    const hdr = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0];
+    let w = hdr.length;
+    while (w > 0 && (hdr[w - 1] === '' || hdr[w - 1] == null)) w--;
     if (w < CAB[n].length) {
       const novas = CAB[n].slice(w);
       sh.getRange(1, w + 1, 1, novas.length).setValues([novas]).setFontWeight('bold').setBackground('#3a2416').setFontColor('#ffffff');
@@ -131,10 +137,10 @@ function criarMetasMes() {
   const mes = Utilities.formatDate(new Date(), TZ, 'yyyy-MM');
   const sh = garantirAba('METAS');
   const ja = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 2).getDisplayValues().map(function (r) { return mesNorm(r[0]) + '|' + String(r[1]).trim().toLowerCase(); }) : [];
-  const sv = aba('VENDEDORES');
-  const novos = (sv.getLastRow() > 1 ? sv.getRange(2, 1, sv.getLastRow() - 1, 4).getValues() : [])
-    .filter(function (r) { return r[0] && ATIVO.test(String(r[2]).trim()) && !/^gestor$/i.test(String(r[3]).trim()) && ja.indexOf(mes + '|' + String(r[0]).trim().toLowerCase()) < 0; })
-    .map(function (r) { return ["'" + mes, String(r[0]).trim().toLowerCase(), String(r[1] || '').trim(), '', '', '']; });
+  // representantes PJ não recebem meta automática (v8)
+  const novos = vendedoresAtivos()
+    .filter(function (v) { return !v.pj && ja.indexOf(mes + '|' + v.email) < 0; })
+    .map(function (v) { return ["'" + mes, v.email, v.nome, '', '', '']; });
   // grava logo abaixo da última linha preenchida na coluna A (a coluna H tem a orientação de preenchimento)
   const ultA = sh.getRange('A1:A').getValues().map(function (r) { return r[0] !== ''; }).lastIndexOf(true) + 1;
   if (novos.length) sh.getRange(ultA + 1, 1, novos.length, 6).setValues(novos);
@@ -169,6 +175,14 @@ function setCfg(k, v) {
   if (f) sh.getRange(f.getRow(), 2).setValue(v); else sh.appendRow([k, v]);
   _cfg = null;
 }
+/** Vendedores ativos, sem os gestores. pj = true quando a coluna vinculo da aba VENDEDORES diz PJ. */
+function vendedoresAtivos() {
+  const sv = aba('VENDEDORES');
+  return (sv.getLastRow() > 1 ? sv.getRange(2, 1, sv.getLastRow() - 1, 5).getValues() : [])
+    .filter(function (r) { return r[0] && ATIVO.test(String(r[2]).trim()) && !/^gestor$/i.test(String(r[3]).trim()); })
+    .map(function (r) { return { email: String(r[0]).trim().toLowerCase(), nome: String(r[1] || r[0]).trim(), pj: ehPJ(r[4]) }; });
+}
+function ehPJ(v) { return /^pj$/i.test(String(v == null ? '' : v).trim()); }
 function erro(msg, code) { const e = new Error(msg); e.code = code || 'erro'; return e; }
 function saida(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function txt(s) { s = s == null ? '' : String(s); return /^[=+\-@]/.test(s) ? "'" + s : s; }
@@ -203,12 +217,12 @@ function doPost(e) {
 
 /* ---------------- login e sessão ---------------- */
 function vendedor(email) {
-  const c = CacheService.getScriptCache(), k = 'v_' + email, h = c.get(k);
+  const c = CacheService.getScriptCache(), k = 'v8_' + email, h = c.get(k);
   if (h) return h === '-' ? null : JSON.parse(h);
   const sh = aba('VENDEDORES');
-  const rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues() : [];
+  const rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues() : [];
   const r = rows.find(function (x) { return String(x[0]).trim().toLowerCase() === email && ATIVO.test(String(x[2]).trim()); });
-  const v = r ? { nome: String(r[1] || email).trim(), gestor: /^gestor$/i.test(String(r[3]).trim()) } : null;
+  const v = r ? { nome: String(r[1] || email).trim(), gestor: /^gestor$/i.test(String(r[3]).trim()), pj: ehPJ(r[4]) } : null;
   c.put(k, v ? JSON.stringify(v) : '-', v ? 300 : 60);
   return v;
 }
@@ -230,7 +244,7 @@ function login(b) {
   Object.keys(tudo).forEach(function (k) {
     if (k.indexOf('s_') === 0) { try { if (JSON.parse(tudo[k]).exp < Date.now()) p.deleteProperty(k); } catch (e) { p.deleteProperty(k); } }
   });
-  return { token: token, email: email, nome: v.nome, gestor: v.gestor };
+  return { token: token, email: email, nome: v.nome, gestor: v.gestor, pj: v.pj };
 }
 
 function sessao(token) {
@@ -240,7 +254,7 @@ function sessao(token) {
   if (s.exp < Date.now()) throw erro('Sessão expirada', 'auth');
   const v = vendedor(s.email);
   if (!v) throw erro('Acesso desativado', 'auth');
-  return { email: s.email, nome: v.nome, gestor: v.gestor };
+  return { email: s.email, nome: v.nome, gestor: v.gestor, pj: !!v.pj };
 }
 
 /* ---------------- dados ---------------- */
@@ -259,9 +273,10 @@ function dados(u) {
   const km = mine('KM').sort(function (a, b) { return a.data < b.data ? 1 : -1; }).slice(0, 120);
   const hojeIso = isoDia(new Date());
   const desde = somaDias(hojeIso, -28);
-  const rota = lerRoteiro().filter(function (p) { return p.email === u.email && p.data >= desde; })
+  // representante PJ não recebe rota (v8)
+  const rota = u.pj ? [] : lerRoteiro().filter(function (p) { return p.email === u.email && p.data >= desde; })
     .sort(function (a, b) { return a.data === b.data ? a.ordem - b.ordem : a.data < b.data ? -1 : 1; }).slice(-150);
-  return { km: km, clientes: mine('CLIENTES'), visitas: vis, metas: lerMetas(u.email), gestor: u.gestor,
+  return { km: u.pj ? [] : km, clientes: mine('CLIENTES'), visitas: vis, metas: lerMetas(u.email), gestor: u.gestor, pj: u.pj,
     rota: rota, regras: regras(), hoje: hojeIso, feriados: feriadosProximos(hojeIso) };
 }
 
@@ -393,13 +408,11 @@ function verRotaDaSemana() {
   const R = regras(), hojeIso = isoDia(new Date()), seg = somaDias(hojeIso, -((diaDe(hojeIso).getDay() + 6) % 7));
   const dias = []; for (let d = seg; d <= hojeIso; d = somaDias(d, 1)) dias.push(d);
   const vis = ler('VISITAS'), par = lerRoteiro();
-  const sv = aba('VENDEDORES');
-  const linhas = (sv.getLastRow() > 1 ? sv.getRange(2, 1, sv.getLastRow() - 1, 4).getValues() : [])
-    .filter(function (r) { return r[0] && ATIVO.test(String(r[2]).trim()) && !/^gestor$/i.test(String(r[3]).trim()); })
-    .map(function (r) {
-      const e = String(r[0]).trim().toLowerCase(), s = statsRota(e, dias, vis, par, R);
+  const linhas = vendedoresAtivos().filter(function (v) { return !v.pj; })
+    .map(function (v) {
+      const e = v.email, s = statsRota(e, dias, vis, par, R);
       const futuras = par.filter(function (p) { return p.email === e && p.data > hojeIso && p.data <= somaDias(seg, 6); }).length;
-      return String(r[1] || e).trim() + ': ' + s.plan + ' paradas até hoje (' + s.vis + ' visitadas, ' + s.nao + ' não atendidas, ' + s.pend + ' pendentes, '
+      return v.nome + ': ' + s.plan + ' paradas até hoje (' + s.vis + ' visitadas, ' + s.nao + ' não atendidas, ' + s.pend + ' pendentes, '
         + s.fora + ' fora do raio) · abordagens ' + s.abord + '/' + s.meta + ' · ' + s.pontos + ' pontos · ' + futuras + ' paradas nos próximos dias';
     });
   const t = 'Semana de ' + seg.split('-').reverse().join('/') + ' até hoje\n\n' + linhas.join('\n');
@@ -428,10 +441,8 @@ function statsRota(email, dias, visitas, paradas, R) {
 function painel(u, b) {
   if (!u.gestor) throw erro('Acesso restrito ao gestor. Marque GESTOR na coluna perfil da aba VENDEDORES.', 'negado');
   const mes = /^\d{4}-\d{2}$/.test(String(b.mes)) ? String(b.mes) : Utilities.formatDate(new Date(), TZ, 'yyyy-MM');
-  const sv = aba('VENDEDORES');
-  const vend = (sv.getLastRow() > 1 ? sv.getRange(2, 1, sv.getLastRow() - 1, 4).getValues() : [])
-    .filter(function (r) { return r[0] && ATIVO.test(String(r[2]).trim()) && !/^gestor$/i.test(String(r[3]).trim()); })
-    .map(function (r) { const e = String(r[0]).trim().toLowerCase(); return { email: e, nome: String(r[1] || r[0]).trim(), ferias: emFerias(e, isoDia(new Date())) }; });
+  const vend = vendedoresAtivos().map(function (v) { v.ferias = !v.pj && emFerias(v.email, isoDia(new Date())); return v; });
+  const pjs = {}; vend.forEach(function (v) { if (v.pj) pjs[v.email] = 1; });
   const todas = ler('VISITAS');
   const ultPed = {};
   todas.forEach(function (v) { if (v.pedido && v.pedido.total && (!ultPed[v.clienteId] || v.ts > ultPed[v.clienteId].ts)) ultPed[v.clienteId] = { ts: v.ts, total: v.pedido.total }; });
@@ -439,15 +450,15 @@ function painel(u, b) {
   const clientes = ler('CLIENTES').map(function (c) { const o = leve(c); if (ultPed[c.id]) { o.ultPedido = ultPed[c.id].ts; o.ultPedidoValor = ultPed[c.id].total; } return o; });
   // rota da semana atual (segunda a domingo), mesmo que a semana atravesse a virada do mês
   const hojeIso = isoDia(new Date()), seg = somaDias(hojeIso, -((diaDe(hojeIso).getDay() + 6) % 7)), dom = somaDias(seg, 6);
-  const semVis = todas.filter(function (v) { return v.data >= seg && v.data <= dom; }).map(function (v) {
+  const semVis = todas.filter(function (v) { return v.data >= seg && v.data <= dom && !pjs[v.uid]; }).map(function (v) {
     return { uid: v.uid, data: v.data, ts: v.ts, status: v.status, roteiroId: v.roteiroId || null, rotaOk: v.rotaOk, rotaDist: v.rotaDist,
       gps: v.gps ? { lat: v.gps.lat, lng: v.gps.lng, acc: v.gps.acc } : null, cargo: v.cargo, proxTipo: v.proxTipo, proxData: v.proxData, clienteNome: v.clienteNome };
   });
-  const semPar = lerRoteiro().filter(function (p) { return p.data >= seg && p.data <= dom; });
+  const semPar = lerRoteiro().filter(function (p) { return p.data >= seg && p.data <= dom && !pjs[p.email]; });
   return {
     mes: mes, vendedores: vend, metas: lerMetas().filter(function (m) { return m.mes === mes; }),
     visitas: todas.filter(function (v) { return String(v.data).slice(0, 7) === mes; }).map(leve),
-    km: ler('KM').filter(function (k) { return String(k.data).slice(0, 7) === mes; }).map(function (k) { return { uid: k.uid, data: k.data, kmIni: k.kmIni, kmFim: k.kmFim }; }),
+    km: ler('KM').filter(function (k) { return String(k.data).slice(0, 7) === mes && !pjs[k.uid]; }).map(function (k) { return { uid: k.uid, data: k.data, kmIni: k.kmIni, kmFim: k.kmFim }; }),
     clientes: clientes,
     rota: { seg: seg, dom: dom, hoje: hojeIso, paradas: semPar, visitas: semVis, regras: regras(), feriados: feriadosProximos(hojeIso) }
   };
@@ -470,6 +481,7 @@ function linha(tab, id, o, u) {
 }
 
 function salvar(u, b) {
+  if (u.pj && (b.col === 'rota' || b.col === 'km')) throw erro('Representante PJ não registra KM nem rota no app.', 'negado');
   if (b.col === 'rota') return naoAtendido(u, b);
   const tab = COLS[b.col];
   if (!tab) throw erro('Tipo de registro inválido', 'negado');
@@ -480,11 +492,13 @@ function salvar(u, b) {
   if (tab === 'KM' && o.kmFim != null && Number(o.kmFim) < Number(o.kmIni)) throw erro('KM final menor que o inicial', 'negado');
   if (tab === 'VISITAS' && !ST[o.status]) throw erro('Status de visita inválido', 'negado');
   if (tab === 'VISITAS') o.pedido = limparPedido(o.pedido);
+  // representante PJ: a planilha não guarda localização, rota nem pontos (v8)
+  if (tab === 'VISITAS' && u.pj) { ['gps', 'roteiroId', 'rotaOk', 'rotaDist', 'rotaGps', 'pontos'].forEach(function (k) { delete o[k]; }); o.pj = true; }
   const R = regras();
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    const parada = tab === 'VISITAS' ? prepararVisitaRota(o, u, R) : null;
+    const parada = tab === 'VISITAS' && !u.pj ? prepararVisitaRota(o, u, R) : null;
     const sh = aba(tab);
     const row = linha(tab, id, o, u);
     const hit = sh.getRange('A:A').createTextFinder(id).matchEntireCell(true).findNext();
@@ -496,7 +510,7 @@ function salvar(u, b) {
     if (tab === 'VISITAS') gravarPedido(id, o, u);
     if (parada) marcarParadaVisitada(parada, id, o, R);
   } finally { lock.releaseLock(); }
-  return tab === 'VISITAS' ? { pontos: o.pontos, rotaOk: o.rotaOk, rotaDist: o.rotaDist } : {};
+  return tab === 'VISITAS' && !u.pj ? { pontos: o.pontos, rotaOk: o.rotaOk, rotaDist: o.rotaDist } : {};
 }
 
 /* ---------------- pedidos ---------------- */
@@ -622,10 +636,9 @@ function gerarRelatorio(dias, teste) {
   const multi = dias.length > 1;
   const diaBr = multi ? sem(dias[0]) + ' ' + br(dias[0]) + ' a ' + sem(dias[dias.length - 1]) + ' ' + br(dias[dias.length - 1]) : br(dias[0]) + '/' + dias[0].slice(0, 4);
   const agora = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm");
-  const sv = aba('VENDEDORES');
-  const vend = (sv.getLastRow() > 1 ? sv.getRange(2, 1, sv.getLastRow() - 1, 4).getValues() : [])
-    .filter(function (r) { return r[0] && ATIVO.test(String(r[2]).trim()) && !/^gestor$/i.test(String(r[3]).trim()); })
-    .map(function (r) { return { email: String(r[0]).trim().toLowerCase(), nome: String(r[1] || r[0]).trim() }; });
+  const todosV = vendedoresAtivos();
+  // atividade diária (KM, visitas, horários, rota, alertas e RESUMO_DIARIO) só da equipe CLT; PJ entra só com resultado (v8)
+  const vend = todosV.filter(function (v) { return !v.pj; }), reps = todosV.filter(function (v) { return v.pj; });
   const kmT = ler('KM').filter(function (o) { return DS[o.data]; });
   const visT = ler('VISITAS').filter(function (o) { return DS[o.data]; });
   const cli = ler('CLIENTES');
@@ -675,7 +688,7 @@ function gerarRelatorio(dias, teste) {
   const T = L.reduce(function (a, x) { a.km += Number(x.kmR || 0); a.n += x.n; a.venda += x.venda; a.deg += x.deg; a.neg += x.neg; a.nv += x.nv; return a; },
     { km: 0, n: 0, venda: 0, deg: 0, neg: 0, nv: 0 });
   const reais = function (v) { return 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',').replace(/\B(?=(\d{3})+(?!\d))/g, '.'); };
-  T.ped = vis.reduce(function (s, x) { return s + (x.pedido && x.pedido.total || 0); }, 0);
+  T.ped = L.reduce(function (s, x) { return s + x.ped; }, 0);
   const conv = T.n ? Math.round(T.venda / T.n * 100) : 0;
   const esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
   const th = 'style="text-align:left;padding:8px;background:#3a2416;color:#fff;font-size:12px"';
@@ -710,6 +723,16 @@ function gerarRelatorio(dias, teste) {
     });
     h += '</table><p style="font-size:12px;color:#6f5e50;margin:6px 0 0">Abordagem válida: visita da rota com GPS a até ' + R.raio + ' m da parada (mais a precisão do GPS) ou visita fora da rota com GPS. Pontos: visita ' + R.visita + ', registro completo +' + R.completo + ', venda +' + R.venda + ', rota do dia 100% +' + R.rota100 + '.</p>';
   }
+  if (reps.length) {
+    h += '<h3 style="margin:18px 0 6px">Representantes PJ · resultado</h3><table style="border-collapse:collapse;width:100%"><tr><th ' + th + '>Representante</th><th ' + th + '>Pedidos</th><th ' + th + '>Valor</th><th ' + th + '>Clientes novos</th></tr>';
+    reps.forEach(function (v) {
+      const pv = vis.filter(function (x) { return x.uid === v.email && x.pedido && x.pedido.total; });
+      const val = pv.reduce(function (s, x) { return s + x.pedido.total; }, 0);
+      const nov = cli.filter(function (c) { return c.uid === v.email && c.criado && DS[isoDia(new Date(c.criado))]; }).length;
+      h += '<tr><td ' + td + '><b>' + esc(v.nome) + '</b></td><td ' + tdr + '>' + pv.length + '</td><td ' + tdr + '>' + (val ? reais(val) : '–') + '</td><td ' + tdr + '>' + nov + '</td></tr>';
+    });
+    h += '</table><p style="font-size:12px;color:#6f5e50;margin:6px 0 0">Representantes PJ aparecem só com resultado comercial: sem KM, horários, rota, pontos ou alertas de atividade. Os valores não entram nos totais acima.</p>';
+  }
   const nv = vis.filter(function (x) { return GRUPO[x.status] === 'nao_venda'; });
   if (nv.length) {
     const mot = {};
@@ -720,7 +743,7 @@ function gerarRelatorio(dias, teste) {
   }
   const pr = vis.filter(function (x) { return x.status === 'nv_preco'; });
   if (pr.length) {
-    const nomeDe = function (e) { const v = vend.find(function (y) { return y.email === e; }); return v ? v.nome : e; };
+    const nomeDe = function (e) { const v = todosV.find(function (y) { return y.email === e; }); return v ? v.nome : e; };
     h += '<h3 style="margin:18px 0 6px">Concorrência – perdas por preço</h3><table style="border-collapse:collapse;width:100%"><tr><th ' + th + '>Cliente</th><th ' + th + '>Fornecedor atual</th><th ' + th + '>Preços praticados</th><th ' + th + '>Vendedor</th></tr>';
     pr.forEach(function (x) { h += '<tr><td ' + td + '>' + esc(x.clienteNome) + '<br><span style="color:#6f5e50">' + esc(x.cidade) + '</span></td><td ' + td + '>' + esc(x.fornecedor) + '</td><td ' + td + '>' + esc(x.precos) + '</td><td ' + td + '>' + esc(nomeDe(x.uid)) + '</td></tr>'; });
     h += '</table>';

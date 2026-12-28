@@ -54,6 +54,7 @@ Tempo total: cerca de 30 minutos, uma única vez. Faça tudo logado na **conta G
 
 ## Parte 5 – Cadastrar vendedores e ativar o relatório
 1. Na aba **VENDEDORES**, preencha uma linha por pessoa: e-mail Gmail, nome e **SIM** na coluna ativo. Para bloquear alguém, troque para **NÃO**; o bloqueio vale em até 5 minutos.
+   Para representante comercial **PJ**, escreva **PJ** na coluna `vinculo` (coluna E). Em branco = CLT. Veja "Representantes PJ (versão 8)".
 2. No menu **App Vendas**, clique em **2. Ativar relatório (seg a sex, exceto feriados)**. O relatório chega todo dia às 7h para os e-mails da aba CONFIG (`RELATORIO_EMAILS`). Para incluir o sócio, separe os e-mails com vírgula. Para mudar o horário, altere `HORA_RELATORIO` e ative de novo.
 3. Para testar: **App Vendas > Enviar relatório de HOJE (teste)**. Mostra os registros feitos hoje até o momento, com "[TESTE]" no assunto, e não grava na aba RESUMO_DIARIO. **Enviar relatório D-1 agora** reenvia o relatório de ontem.
 
@@ -100,6 +101,30 @@ Tempo total: cerca de 30 minutos, uma única vez. Faça tudo logado na **conta G
 - **Gestor:** bloco "Rota e pontos da semana" no painel Equipe, alertas em "Onde agir", tabela "Rota e pontos" no relatório D-1 e colunas novas na RESUMO_DIARIO. Menu **App Vendas > Ver rota e pontos da semana**.
 - **Férias:** chave `FERIAS_VENDEDORES` (ex.: `email: 28/12/2026 a 10/01/2027`). Quem está de férias não gera alerta de "sem visitas".
 - **ROTEIRO_VENDEDORES:** uma linha só, com os vendedores separados por ";".
+
+## Representantes PJ (versão 8)
+Quem tem **PJ** na coluna `vinculo` da aba VENDEDORES usa o app como ferramenta comercial, sem nada que pareça controle de jornada. O objetivo é não criar provas de vínculo de emprego com o representante.
+
+| | CLT (em branco) | PJ |
+|---|---|---|
+| KM diário e fotos do hodômetro | Sim | **Não aparece** (o servidor recusa) |
+| Rota da semana, meta de abordagens, placar e pontos | Sim | **Não aparece** (fica fora da tarefa semanal e de `ROTEIRO_VENDEDORES`) |
+| GPS na visita e "Não consegui" | Sim | **Não**: o app não pega a localização e a planilha não guarda |
+| Fotos de fachada e vitrine | Obrigatórias na 1ª visita | **Opcionais** |
+| Clientes, pedido com a tabela, WhatsApp, agenda e retornos | Sim | Sim |
+| Aba Hoje | KM, rota, placar, meta | "Meu mês": pedidos e valor dos pedidos |
+| 5º botão do menu | KM | **Preços** (tabela de preços, 3 tabelas) |
+| Metas automáticas (menu 3) | Sim | Não |
+| Painel Equipe | Ranking, Onde agir, Rota e pontos | Bloco separado **Representantes PJ**, só com vendido, pedidos, ticket e clientes novos |
+| Relatório D-1 e RESUMO_DIARIO | Tabela por vendedor, alertas, rota | Bloco **Representantes PJ · resultado** (pedidos, valor, clientes novos). Não grava na RESUMO_DIARIO |
+
+> O app ajuda, mas não substitui o contrato de representação comercial (Lei 4.886/65), o registro no CORE e a nota fiscal de comissão. Valide com o advogado trabalhista.
+
+### Atualizar da versão 7 para a 8 (nesta ordem)
+1. **Servidor:** abra a planilha > **Extensões > Apps Script**, apague o conteúdo do `Code.gs`, cole o `apps-script/Code.gs` desta versão e salve. Depois **Implantar > Gerenciar implantações > lápis > Versão: Nova versão > Implantar**. A URL `/exec` continua a mesma.
+2. **App:** publique os arquivos da raiz no GitHub (branch `main`). O topo do app passa a mostrar "v8".
+3. **Planilha:** a coluna `vinculo` aparece sozinha na aba VENDEDORES no primeiro acesso de alguém ao app (ou pelo menu **App Vendas > Atualizar estrutura da planilha**).
+4. **Cadastrar o representante:** nova linha em VENDEDORES com e-mail Gmail, nome, **SIM** em ativo e **PJ** em vinculo.
 
 ## Atualizar preços
 Os preços ficam só no arquivo **`precos.js`**, espelho do *Simulador de Pedidos Vendedores*:
