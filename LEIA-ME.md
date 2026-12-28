@@ -92,6 +92,15 @@ Tempo total: cerca de 30 minutos, uma única vez. Faça tudo logado na **conta G
 - **Retornos:** prazo do próximo contato. Ordem da regra: compromisso agendado > periodicidade (último pedido + período) > degustação ou negociação (7 dias) > venda sem periodicidade (30 dias) > não venda (reativar em 60 dias). **Retornos em dia** = clientes acompanhados que não estão atrasados ÷ total.
 - **Repetir pedido:** na visita com venda, o botão copia o último pedido do cliente para ajustar.
 
+## Rota da semana e pontos (versão 7)
+- **Aba ROTEIRO:** uma linha por parada (preenchida pela tarefa semanal de prospecção). O app lê as paradas do vendedor pelo e-mail da coluna `email`.
+- **Vendedor, aba Hoje:** placar (pontos hoje, na semana e dias seguidos na meta) e "Minha rota de hoje", com as pendentes de dias anteriores no topo. Em cada parada: **Como chegar**, **Ligar**, **Registrar visita** (cadastro já preenchido) e **Não consegui** (motivo + foto da fachada).
+- **Abordagem válida:** visita da rota com GPS a até `RAIO_GPS_M` metros da parada (mais a precisão do GPS, até 200 m), ou visita fora da rota com GPS. "Não consegui" com GPS no local tira a parada da conta da meta do dia.
+- **Pontos (aba CONFIG):** `PONTOS_VISITA` (visita válida), `PONTOS_REGISTRO_COMPLETO` (cargo + próximo passo, ou não venda), `PONTOS_VENDA`, `PONTOS_ROTA_100` (todas as paradas do dia resolvidas). Meta diária: `META_ABORDAGENS_DIA`.
+- **Gestor:** bloco "Rota e pontos da semana" no painel Equipe, alertas em "Onde agir", tabela "Rota e pontos" no relatório D-1 e colunas novas na RESUMO_DIARIO. Menu **App Vendas > Ver rota e pontos da semana**.
+- **Férias:** chave `FERIAS_VENDEDORES` (ex.: `email: 28/12/2026 a 10/01/2027`). Quem está de férias não gera alerta de "sem visitas".
+- **ROTEIRO_VENDEDORES:** uma linha só, com os vendedores separados por ";".
+
 ## Atualizar preços
 Os preços ficam só no arquivo **`precos.js`**, espelho do *Simulador de Pedidos Vendedores*:
 - `precos: [Especial 1, Padrão, Especial 2]`: preço por unidade, pedaço, kg ou pacote de 800 g.
