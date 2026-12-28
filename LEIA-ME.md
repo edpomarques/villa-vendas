@@ -126,6 +126,21 @@ Quem tem **PJ** na coluna `vinculo` da aba VENDEDORES usa o app como ferramenta 
 3. **Planilha:** a coluna `vinculo` aparece sozinha na aba VENDEDORES no primeiro acesso de alguém ao app (ou pelo menu **App Vendas > Atualizar estrutura da planilha**).
 4. **Cadastrar o representante:** nova linha em VENDEDORES com e-mail Gmail, nome, **SIM** em ativo e **PJ** em vinculo.
 
+## Cadastro do cliente e envio à Central (versão 9)
+- Vale para CLT e PJ. Na tela do cliente, o cartão **Cadastro na Central** abre o cadastro completo: nome fantasia, CNPJ, razão social, responsável, CPF, endereço de entrega, cidade, horário de recebimento, telefone, e-mail, Instagram e Facebook.
+- Pode ser salvo incompleto. Quando não falta nenhum campo obrigatório, aparece **Enviar cadastro à Central**, que abre o WhatsApp do número `whatsappComercial` (`precos.js`) com os dados, o nome do vendedor e a data. O vendedor ainda precisa tocar em enviar no WhatsApp.
+- Na primeira venda de um cliente, a tela final da visita também leva ao cadastro.
+- **Código do cliente:** quando a Central devolve o código, o vendedor registra no mesmo cartão. O servidor grava código, data, vendedor, tipo de venda e nome na base de comissão, a mesma aba que recebe as respostas do formulário de clientes. Assim o formulário deixa de ser necessário para clientes.
+- **Regras da gravação:** o cálculo usa a primeira linha de cada código. Se o código já existe, o app não grava de novo e avisa quando ele é de outro vendedor. Só altera linhas que o próprio app criou (marca `APP VENDAS` em OBSERVAÇÕES). O nome gravado é o da aba VENDEDORES, em maiúsculas: use o mesmo nome que já aparece na base.
+- Os dados do cadastro ficam na coluna oculta `json` da aba CLIENTES. São dados pessoais (CPF): restrinja quem acessa a planilha.
+
+### Atualizar da versão 8 para a 9 (nesta ordem)
+1. **Servidor:** cole o novo `apps-script/Code.gs` em **Extensões > Apps Script**, salve e vá em **Implantar > Gerenciar implantações > lápis > Versão: Nova versão > Implantar**.
+2. **Planilha:** recarregue, use **App Vendas > Atualizar estrutura da planilha** e, na aba CONFIG, cole em `BASE_COMISSAO` o link da planilha que recebe as respostas do formulário. Vazia, nada é gravado na base e os códigos ficam pendentes.
+3. **App Vendas > Testar ligação com a base de comissão** (só leitura).
+4. **App:** publique os arquivos da raiz na branch `main`. O topo passa a mostrar "v9".
+5. Se algum código foi digitado antes disso: **App Vendas > Registrar códigos pendentes na base de comissão**.
+
 ## Atualizar preços
 Os preços ficam só no arquivo **`precos.js`**, espelho do *Simulador de Pedidos Vendedores*:
 - `precos: [Especial 1, Padrão, Especial 2]`: preço por unidade, pedaço, kg ou pacote de 800 g.

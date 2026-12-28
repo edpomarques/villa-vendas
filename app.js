@@ -68,7 +68,8 @@ async function sync(){
         const j=await api('foto',{lid,data,tipo:op.col});
         S.map[lid]='d:'+j.id;await idb.set('map',S.map);
       }
-      await api('salvar',{col:op.col,id:op.id,obj:swap(op.obj)});
+      const j=await api('salvar',{col:op.col,id:op.id,obj:swap(op.obj)});
+      if(j.vinculo&&op.col==='clientes'){const c=S.cli.find(x=>x.id===op.id);if(c){c.vinculo=j.vinculo;salvarCache()}}
       S.fila.shift();await idb.set('fila',S.fila);
       const resto=new Set(refsIn(S.fila));
       for(const lid of lids)if(!resto.has(lid)){idb.del('ph:'+lid).catch(()=>{});delete S.phc[lid]}
@@ -355,6 +356,7 @@ function vCliente(){
    ${(()=>{const rt=retorno(c,(ultPedidos(S.vis)[c.id]||{}).ts||c.ultPedido);return `<p class="q" style="margin:10px 0 0"><b>Periodicidade:</b> ${PER[c.periodicidade]?PER[c.periodicidade].t:'não definida'}${rt?`<br><b>${esc(rt.mot)}:</b> ${ddmm(rt.prox)} ${retPill(rt)}`:''}</p>`})()}
    <div class="links">${wa(c.contatoTel)?`<a href="${wa(c.contatoTel)}" target="_blank" rel="noopener">WhatsApp</a>`:''}${c.proxData?`<a href="${esc(gcal(c.proxTipo+' – '+c.nome,c.proxData,'Villa Crocante · '+c.contatoNome+' '+c.contatoTel,c.endereco||c.cidade))}" target="_blank" rel="noopener">Google Agenda</a>`:''}</div>
    <button class="btn" data-a="nova" data-id="${esc(c.id)}">Nova visita / atualizar status</button></div>
+  ${cadCard(c)}
   <h3 style="margin:6px 0 12px">Histórico de visitas (${vs.length})</h3>
   <div class="tl">${vs.map(v=>`<div class="ev"><div class="sub mute" style="margin:0">${fdt(v.ts)}</div>${pill(v.status)}
    <div class="q"><b>Falou com:</b> ${esc(v.contatoNome)}${v.cargo?' ('+esc(v.cargo)+')':''} · ${esc(v.contatoTel)}</div>
@@ -364,6 +366,91 @@ function vCliente(){
    ${v.pedido&&v.pedido.itens?`<details class="q pdet"><summary><b>Pedido:</b> ${brl(v.pedido.total)} · ${v.pedido.volumes} vol. · tabela ${esc(v.pedido.tabela)}</summary>${pedResumo(v.pedido)}${v.pedido.cond?`<div class="sub">Condições: ${esc(v.pedido.cond)}</div>`:''}<div class="links">${(()=>{const u=waTxt(wa(c.contatoTel),msgPedido(v.pedido,c.nome,1));return u?`<a href="${esc(u)}" target="_blank" rel="noopener">Reenviar ao cliente</a>`:''})()}</div></details>`:''}
    ${v.proxData?`<div class="q"><b>Agendado:</b> ${esc(v.proxTipo)} em ${fdt(v.proxData)}</div>`:''}
    ${(()=>{const h=ths(v.fotosFachada||v.fotoFachada,'Fachada')+ths(v.fotosVitrine||v.fotoVitrine,'Vitrine');return h?`<div class="thumbs">${h}</div>`:''})()}</div>`).join('')||'<p class="empty">Sem visitas.</p>'}</div>`;
+}
+/* ---------- cadastro completo e envio à Central (v9) ----------
+   Os campos ficam no próprio registro do cliente (coluna json da aba CLIENTES): não exigem mudança no servidor. */
+const cpfOk=t=>{const d=digits(t);if(d.length!==11||/^(\d)\1+$/.test(d))return false;
+  return [9,10].every(n=>{let s=0;for(let i=0;i<n;i++)s+=+d[i]*(n+1-i);return (s*10%11)%10===+d[n]})};
+/* CNPJ numérico ou alfanumérico (letras nas 12 primeiras posições): cada caractere vale o código ASCII menos 48 */
+const cnpjLimpo=t=>String(t||'').toUpperCase().replace(/[^0-9A-Z]/g,'');
+const cnpjOk=t=>{const d=cnpjLimpo(t);if(!/^[0-9A-Z]{12}\d{2}$/.test(d)||/^(.)\1+$/.test(d))return false;
+  return [12,13].every(n=>{let s=0,w=2;for(let i=n-1;i>=0;i--){s+=(d.charCodeAt(i)-48)*w;w=w===9?2:w+1}const m=s%11;return (m<2?0:11-m)===+d[n]})};
+const cpfFmt=t=>digits(t).replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/,'$1.$2.$3-$4');
+const cnpjFmt=t=>cnpjLimpo(t).replace(/^(.{2})(.{3})(.{3})(.{4})(.{2})$/,'$1.$2.$3/$4-$5');
+const fdc=ts=>new Date(ts).toLocaleDateString('pt-BR');
+const CADF=['nome','razaoSocial','cnpj','responsavel','cpfResponsavel','endereco','cidade','telefoneLoja','email','instagram','facebook','horarioRecebimento'];
+/* o que ainda falta para enviar: e-mail e redes sociais são opcionais; razão social só com CNPJ */
+const cadFalta=c=>[['nome','nome fantasia'],['responsavel','nome do responsável'],['cpfResponsavel','CPF do responsável'],['endereco','endereço de entrega'],['cidade','cidade'],['telefoneLoja','telefone'],['horarioRecebimento','horário de recebimento']]
+  .filter(([k])=>!String(c[k]||'').trim()).map(x=>x[1]).concat(c.cnpj&&!c.razaoSocial?['razão social']:[]);
+function msgCadastro(c){
+  const l=(t,v)=>t+': '+(String(v||'').trim()||'não informado');
+  return ['*CADASTRO DE CLIENTE · VILLA CROCANTE*',l('Nome fantasia',c.nome),l('Razão social',c.razaoSocial),l('CNPJ',c.cnpj),l('Responsável',c.responsavel),l('CPF do responsável',c.cpfResponsavel),
+    l('Endereço de entrega',c.endereco),l('Cidade',c.cidade),l('Telefone',c.telefoneLoja),l('E-mail',c.email),l('Instagram',c.instagram),l('Facebook',c.facebook),l('Horário de recebimento',c.horarioRecebimento),
+    '','Contato na loja: '+[c.contatoNome,c.contatoTel].filter(Boolean).join(' · '),'Vendedor: '+S.nome,...(c.criado?['Cliente aberto em: '+fdc(c.criado)]:[]),'Cadastro enviado em: '+fdc(Date.now()),'','Pode concluir o cadastro e me passar o código do cliente?'].join('\n');
+}
+const cadLink=c=>P&&P.whatsappComercial?waTxt('https://wa.me/'+P.whatsappComercial,msgCadastro(c)):'';
+function cadCard(c){
+  const f=cadFalta(c),u=cadLink(c),env=c.cadEnviadoEm,mud=env&&c.cadAlteradoEm>env;
+  const inicio=!CADF.some(k=>!['nome','cidade','endereco','telefoneLoja'].includes(k)&&c[k]);
+  return `<div class="card"><h3>Cadastro na Central</h3><p class="mute" style="margin:0">${env?`WhatsApp da Central aberto em ${fdt(env)}.${mud?' O cadastro mudou depois disso: envie de novo.':' Confira se a mensagem foi enviada.'}`:inicio?'Cliente novo: complete os dados e envie à Central. Se ele já tem código na Central, não precisa enviar.':f.length?'':'Cadastro completo, pronto para enviar.'}</p>
+   ${f.length&&!inicio?`<p class="q" style="margin:8px 0 0"><b>Falta:</b> ${esc(f.join(', '))}.</p>`:''}
+   ${!f.length&&u?`<a class="btn ${env&&!mud?'sec':'wa'}" data-a="cadEnv" data-id="${esc(c.id)}" href="${esc(u)}" target="_blank" rel="noopener">${env?'Enviar cadastro de novo':'Enviar cadastro à Central'}</a>`:''}
+   <button class="btn sec" data-a="cad" data-id="${esc(c.id)}">${f.length?'Completar cadastro':'Editar cadastro'}</button>${codBox(c)}</div>`;
+}
+/* código devolvido pela Central: o servidor registra código, vendedor e data na base da comissão e responde em c.vinculo */
+const TIPOV=['CLIENTE NOVO','PÃO DE QUEIJO CLIENTE DE BASE'];
+function codBox(c){
+  const cod=c.codigoCentral,k=S.cod&&S.cod.id===c.id?S.cod:(S.cod={id:c.id,v:cod||'',tipo:c.tipoVenda||TIPOV[0]});
+  const vi=c.vinculo&&c.vinculo.codigo===cod?c.vinculo:null,st=vi?vi.st:'';
+  const msg=!cod?'Quando a Central devolver o código do cliente, registre aqui. É o que vincula o cliente a você para a comissão.'
+    :st==='ok'?`Código ${esc(cod)} registrado na base de comissão em seu nome.`
+    :st==='outro'?`O código ${esc(cod)} já está na base de comissão com outro vendedor. Confira o número ou fale com a Central.`
+    :`Código ${esc(cod)} salvo, mas ainda não confirmado na base de comissão.`;
+  return `<details class="codb" ${c.cadEnviadoEm||cod?'open':''}><summary>Código do cliente</summary><p class="${st==='outro'?'q tbad':'mute'}" style="margin:8px 0 0">${msg}</p>
+   <div class="row"><label class="f">Código<input inputmode="numeric" data-f="cod.v" value="${esc(k.v)}" autocomplete="off" placeholder="Ex.: 1234"></label>
+   <label class="f">Tipo de venda<select data-f="cod.tipo">${TIPOV.map(t=>`<option value="${t}" ${k.tipo===t?'selected':''}>${t==='CLIENTE NOVO'?'Cliente novo':'Pão de queijo em cliente da base'}</option>`).join('')}</select></label></div>
+   <button class="btn sec" data-a="codSalvar" data-id="${esc(c.id)}">${!cod?'Registrar código':st==='ok'||st==='outro'?'Corrigir código':'Registrar de novo'}</button></details>`;
+}
+async function salvarCodigo(id){
+  const c=S.cli.find(x=>x.id===id),k=S.cod;if(!c||!k||k.id!==id)return;
+  const v=String(k.v||'').trim().replace(/^0+/,'');
+  if(!/^\d{1,6}$/.test(v))return toast('Informe só os números do código que a Central passou.');
+  const dup=S.cli.find(x=>x.id!==id&&x.codigoCentral===v);if(dup)return toast('Este código já está no cliente '+dup.nome+'.');
+  const {id:cid,...r}=c;S.cod=null;
+  try{await put('clientes',cid,{...r,codigoCentral:v,tipoVenda:k.tipo,codigoEm:c.codigoCentral?c.codigoEm||Date.now():Date.now()});toast('Código salvo.')}
+  catch(e){toast('Não foi possível salvar: '+(e.code||e.message))}
+  render();
+}
+function vCadastro(){
+  const d=S.cad,c=d&&S.cli.find(x=>x.id===d.id);if(!c)return `<p class="empty">Cliente não encontrado.</p>`;
+  const i=(k,t,req,at)=>`<label class="f">${t}${req?' <span class="req">*</span>':''}<input data-f="cad.${k}" value="${esc(d[k]||'')}" autocomplete="off" ${at||''}></label>`;
+  return `<button class="back" data-a="cli" data-id="${esc(c.id)}">‹ ${esc(c.nome)}</button>
+  <h2>Cadastro do cliente</h2><p class="mute">Os campos com <span class="req">*</span> são necessários para enviar à Central. Você pode salvar incompleto e terminar depois.</p>
+  <div class="card"><h3>Empresa</h3>${i('nome','Nome fantasia',1)}${i('cnpj','CNPJ (se houver)',0,'autocapitalize="characters" placeholder="00.000.000/0000-00"')}${i('razaoSocial','Razão social (obrigatória com CNPJ)')}</div>
+  <div class="card"><h3>Responsável</h3>${i('responsavel','Nome do responsável',1)}${i('cpfResponsavel','CPF do responsável',1,'inputmode="numeric" placeholder="000.000.000-00"')}</div>
+  <div class="card"><h3>Entrega</h3>${i('endereco','Endereço completo de entrega',1,'placeholder="Rua, número, bairro, CEP"')}${i('cidade','Cidade',1,'list="dl-cid" placeholder="Digite e escolha (MG, GO, SP)"')}${i('horarioRecebimento','Horário de recebimento',1,'placeholder="Ex.: seg a sex, 7h às 11h"')}</div>
+  <div class="card"><h3>Contato</h3>${i('telefoneLoja','Telefone com DDD',1,'inputmode="tel" placeholder="(34) 9 9999-9999"')}${i('email','E-mail',0,'type="email" inputmode="email" autocapitalize="none"')}${i('instagram','Instagram',0,'autocapitalize="none" placeholder="@padaria"')}${i('facebook','Facebook')}</div>
+  <button class="btn" data-a="cadSalvar" ${S.busy?'disabled':''}>${S.busy?'Salvando…':'Salvar cadastro'}</button>
+  <button class="btn sec" data-a="cli" data-id="${esc(c.id)}">Cancelar</button>`;
+}
+async function salvarCadastro(){
+  const d=S.cad,c=d&&S.cli.find(x=>x.id===d.id);if(!c||S.busy)return;
+  const n={};CADF.forEach(k=>n[k]=String(d[k]||'').trim());
+  if(!n.nome)return toast('Informe o nome fantasia.');
+  if(n.cidade!==(c.cidade||'')&&!CIDS.has(n.cidade))return toast('Escolha a cidade na lista (ex.: Uberlândia - MG).');
+  if(n.cnpj&&!cnpjOk(n.cnpj))return toast('CNPJ inválido. Confira os números.');
+  if(n.cpfResponsavel&&!cpfOk(n.cpfResponsavel))return toast('CPF inválido. Confira os números.');
+  if(n.telefoneLoja&&digits(n.telefoneLoja).length<10&&n.telefoneLoja!==c.telefoneLoja)return toast('Informe o telefone com DDD.');
+  if(n.email&&!/^\S+@\S+\.\S+$/.test(n.email))return toast('E-mail inválido.');
+  n.cnpj=cnpjFmt(n.cnpj);n.cpfResponsavel=cpfFmt(n.cpfResponsavel);
+  S.busy=true;render();
+  try{
+    const {id,...r}=c,mudou=CADF.some(k=>n[k]!==String(c[k]||''));
+    if(mudou)await put('clientes',id,{...r,...n,cadAlteradoEm:Date.now()});
+    const f=cadFalta(n);S.cid=id;S.cad=null;S.view='cliente';scrollTo(0,0);
+    toast(f.length?'Cadastro salvo. Falta: '+f.join(', ')+'.':'Cadastro salvo. Agora envie à Central.');
+  }catch(e){toast('Não foi possível salvar: '+(e.code||e.message))}
+  S.busy=false;render();
 }
 function vVisita(){
   const v=S.v,novo=v.cid==='__novo',c=S.cli.find(x=>x.id===v.cid);
@@ -399,6 +486,7 @@ function vOk(){
   const o=S.ok;
   return `<div class="card" style="text-align:center"><h2>Visita registrada</h2><p class="mute">${esc(o.nome)} · ${fdt(o.ts)}</p>${pill(o.status)}
   ${o.rid||o.pts?`<div class="ganho ${o.pts?'':'zero'}"><b>${o.pts?'+'+o.pts:'0'}</b> ponto${o.pts===1?'':'s'}</div>${o.rid&&!o.rotaOk?`<p class="q tbad" style="margin:0">${o.rotaDist!=null?'Seu GPS estava a '+nf(o.rotaDist)+' m da parada':'Visita sem GPS'}: fora do raio, não soma pontos.</p>`:''}${o.pts&&!o.comp?'<p class="mute" style="margin:6px 0 0">Dica: com cargo e próximo passo preenchidos, o registro vale +'+RG().completo+'.</p>':''}`:''}
+  ${o.cad?`<div style="text-align:left;margin-top:14px"><h3>Primeira venda deste cliente</h3><p class="mute" style="margin:0">Complete o cadastro e envie à Central. Se ele já tem código na Central, não precisa enviar.</p></div><button class="btn" data-a="cad" data-id="${esc(o.cid)}">Completar cadastro</button>`:''}
   ${o.pedido?`<div style="text-align:left;margin-top:14px"><h3>Pedido · tabela ${esc(o.pedido.tabela)}</h3>${pedResumo(o.pedido)}</div>${pedLinks(o.pedido,o.nome,o.tel)}`:''}
   ${o.proxData?`<a class="btn ${o.pedido?'sec':''}" href="${esc(gcal(o.proxTipo+' – '+o.nome,o.proxData,'Villa Crocante · '+o.contato,o.local))}" target="_blank" rel="noopener">Adicionar ao Google Agenda</a>`:''}
   <button class="btn ${o.proxData||o.pedido?'sec':''}" data-a="cli" data-id="${esc(o.cid)}">Ver cliente</button>${o.rid?'<button class="btn" data-a="go" data-id="hoje">Voltar para a rota</button>':''}<button class="btn sec" data-a="nova">Registrar outra visita</button></div>`;
@@ -499,9 +587,9 @@ function render(){
   $('#demo').innerHTML=S.sess&&(S.msg||pend)?`<div class="demo">${esc(S.msg||(S.syncing?'Enviando '+pend+' registro(s)…':pend+' registro(s) aguardando envio.'))}</div>`:'';
   if(!S.sess){app.innerHTML=vLogin();$('#nav').innerHTML='';loginBtn();return}
   if(PJ()&&S.view==='nao')S.view='hoje';
-  const V={hoje:vHoje,clientes:vClientes,cliente:vCliente,visita:vVisita,ok:vOk,agenda:vAgenda,equipe:vEquipe,nao:vNao,precos:vPrecos};
+  const V={hoje:vHoje,clientes:vClientes,cliente:vCliente,visita:vVisita,ok:vOk,agenda:vAgenda,equipe:vEquipe,nao:vNao,precos:vPrecos,cadastro:vCadastro};
   app.innerHTML=(V[S.view]||vHoje)();
-  const tab=S.view==='cliente'?'clientes':S.view==='ok'?'visita':S.view==='nao'?'hoje':S.view;
+  const tab=S.view==='cliente'||S.view==='cadastro'?'clientes':S.view==='ok'?'visita':S.view==='nao'?'hoje':S.view;
   $('#nav').innerHTML=[['hoje','Hoje','hoje'],['clientes','Clientes','clientes'],['visita','Visita','mais'],['agenda','Agenda','agenda'],S.sess.gestor?['equipe','Equipe','equipe']:PJ()?['precos','Preços','precos']:['hist','KM','hist']].map(([v,t,i])=>v==='visita'?`<button class="fab" data-a="nova" aria-label="Nova visita"><i>${svg(i)}</i>${t}</button>`:`<button class="${tab===v?'on':''}" data-a="go" data-id="${v==='hist'?'hoje':v}">${svg(i)}${t}</button>`).join('');
 }
 function soft(){const a=document.activeElement;if(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)&&S.view!=='clientes'){S.pend=true;return}render()}
@@ -553,6 +641,12 @@ document.addEventListener('click',async e=>{
   else if(a==='lbClose'){$('#lb').classList.remove('on')}
   else if((a==='kmIni'||a==='kmFim')&&!PJ())await salvarKm(a);
   else if(a==='salvar')await salvarVisita();
+  else if(a==='cad'){const c=S.cli.find(x=>x.id===id);if(!c)return;S.cad={id:c.id};CADF.forEach(k=>S.cad[k]=c[k]||'');
+    S.cad.responsavel=S.cad.responsavel||c.contatoNome||'';S.cad.telefoneLoja=S.cad.telefoneLoja||c.contatoTel||'';S.view='cadastro';scrollTo(0,0);render()}
+  else if(a==='cadSalvar')await salvarCadastro();
+  else if(a==='codSalvar')await salvarCodigo(id);
+  else if(a==='cadEnv'){const c=S.cli.find(x=>x.id===id);if(!c)return;el.href=cadLink(c);const {id:cid,...r}=c;
+    try{await put('clientes',cid,{...r,cadEnviadoEm:Date.now()})}catch(e){toast('Não foi possível registrar o envio: '+(e.code||e.message))}render()}
 });
 async function salvarKm(a){
   const d=hoje(),k=S.km.find(x=>x.data===d);
@@ -592,7 +686,7 @@ async function salvarVisita(){
     const vobj={gps:g,uid:S.uid,clienteId:cid,clienteNome:base.nome,cidade:base.cidade,data:hoje(),ts:now,fotoFachada:arr(v.fachada)[0]||null,fotoVitrine:arr(v.vitrine)[0]||null,fotosFachada:arr(v.fachada),fotosVitrine:arr(v.vitrine),contatoNome:v.cnome.trim(),contatoTel:v.ctel.trim(),cargo:(v.cargo||'').trim(),status:v.status,obs:(v.obs||'').trim(),fornecedor:preco?v.forn.trim():null,precos:preco?v.precos.trim():null,pedido,...pr,...rot};
     await put('visitas',nid(),vobj);
     await put('clientes',cid,{...base,status:v.status,ultima:now,contatoNome:v.cnome.trim(),contatoTel:v.ctel.trim(),nVisitas:(base.nVisitas||0)+1,periodicidade:v.per||base.periodicidade||null,ultPedido:pedido?now:(base.ultPedido||null),ultPedidoValor:pedido?pedido.total:(base.ultPedidoValor||null),fotoFachada:arr(v.fachada)[0]||base.fotoFachada||null,fotoVitrine:arr(v.vitrine)[0]||base.fotoVitrine||null,...pr});
-    S.ok={cid,nome:base.nome,ts:now,status:v.status,contato:v.cnome+' '+v.ctel,tel:v.ctel,pedido,local:base.endereco||base.cidade,...pr,rid:par?par.id:null,rotaOk:cg?cg.ok:null,rotaDist:cg?cg.dist:null,pts:PJ()?0:ptsVis(vobj),comp:completo(vobj)};S.v=null;S.view='ok';scrollTo(0,0);
+    S.ok={cad:v.status==='venda'&&!base.ultPedido&&!base.cadEnviadoEm,cid,nome:base.nome,ts:now,status:v.status,contato:v.cnome+' '+v.ctel,tel:v.ctel,pedido,local:base.endereco||base.cidade,...pr,rid:par?par.id:null,rotaOk:cg?cg.ok:null,rotaDist:cg?cg.dist:null,pts:PJ()?0:ptsVis(vobj),comp:completo(vobj)};S.v=null;S.view='ok';scrollTo(0,0);
   }catch(e){toast('Não foi possível salvar: '+(e.code||e.message))}
   S.busy=false;render();
 }
@@ -633,7 +727,7 @@ async function carregar(){
   }
   soft();
 }
-const VERSAO='8';
+const VERSAO='9';
 async function init(){
   const mk=$('.mark small');if(mk)mk.textContent='v'+VERSAO+(P?' · preços '+P.vigencia:'');
   document.body.insertAdjacentHTML('beforeend','<datalist id="dl-cid">'+[...CIDS].sort((a,b)=>a.localeCompare(b,'pt-BR')).map(c=>'<option value="'+esc(c)+'">').join('')+'</datalist>');
