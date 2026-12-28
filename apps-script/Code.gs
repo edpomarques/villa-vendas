@@ -8,6 +8,9 @@
  *
  * v9: vinculo = DISTRIBUIDOR: mesma visão do PJ, mas o pedido fechado vai para o WhatsApp da coluna "central_whatsapp".
  *
+ * v10: cadastro completo do cliente e código da Central. O código é registrado na base de comissão (chave BASE_COMISSAO
+ * da aba CONFIG; vazia = desligado), na mesma aba que recebe as respostas do formulário de clientes.
+ *
  * Primeiro uso: menu "App Vendas" > "1. Configurar planilha" (ou rode a função setup).
  */
 const TZ = 'America/Sao_Paulo';
@@ -23,7 +26,8 @@ const CAB = {
     'fotos_inicio', 'fotos_fim', 'gps_inicio', 'gps_fim', 'atualizado_em', 'json'],
   CLIENTES: ['id', 'email', 'vendedor', 'cliente', 'cidade', 'endereco', 'telefone_loja', 'status', 'status_descricao',
     'ultima_visita', 'contato', 'telefone_contato', 'n_visitas', 'proximo_tipo', 'proximo_data', 'foto_fachada',
-    'foto_vitrine', 'criado_em', 'atualizado_em', 'json', 'periodicidade'],
+    'foto_vitrine', 'criado_em', 'atualizado_em', 'json', 'periodicidade',
+    'codigo_central', 'cadastro_enviado_em', 'base_comissao'],
   VISITAS: ['id', 'email', 'vendedor', 'data', 'hora', 'cliente_id', 'cliente', 'cidade', 'status', 'status_descricao',
     'contato', 'telefone_contato', 'cargo', 'fornecedor_atual', 'precos_praticados', 'observacao', 'proximo_tipo',
     'proximo_data', 'fotos_fachada', 'fotos_vitrine', 'gps', 'precisao_gps_m', 'atualizado_em', 'json'],
@@ -43,7 +47,7 @@ const CAB = {
 const COLS = { km: 'KM', clientes: 'CLIENTES', visitas: 'VISITAS' };
 const ATIVO = /^(sim|s|true|ativo|1)$/i;
 const PERIOD = { diario: 'Diário', '2xsem': '2x por semana', semanal: 'Semanal', quinzenal: 'Quinzenal', mensal: 'Mensal' };
-const SCHEMA = '6';
+const SCHEMA = '7';
 /** Gamificação (v7): valores padrão das chaves da aba CONFIG. */
 const REGRAS_PADRAO = { META_ABORDAGENS_DIA: '4', PONTOS_VISITA: '1', PONTOS_REGISTRO_COMPLETO: '1', PONTOS_VENDA: '3', PONTOS_ROTA_100: '2', RAIO_GPS_M: '300' };
 
@@ -59,6 +63,9 @@ function onOpen() {
     .addItem('3. Criar linhas de metas do mês', 'criarMetasMes')
     .addItem('Ver rota e pontos da semana', 'verRotaDaSemana')
     .addItem('Atualizar estrutura da planilha', 'migrarAgora')
+    .addSeparator()
+    .addItem('Testar ligação com a base de comissão', 'testarBaseComissao')
+    .addItem('Registrar códigos pendentes na base de comissão', 'registrarCodigosPendentes')
     .addToUi();
 }
 
@@ -128,6 +135,7 @@ function migrar() {
   if (p.getProperty('SCHEMA') === SCHEMA) return;
   Object.keys(CAB).forEach(function (n) { garantirAba(n); });
   if (!aba('CONFIG').getRange('A:A').createTextFinder('FERIADOS').matchEntireCell(true).findNext()) setCfg('FERIADOS', '');
+  if (!aba('CONFIG').getRange('A:A').createTextFinder('BASE_COMISSAO').matchEntireCell(true).findNext()) setCfg('BASE_COMISSAO', '');
   Object.keys(REGRAS_PADRAO).forEach(function (k) {
     if (!aba('CONFIG').getRange('A:A').createTextFinder(k).matchEntireCell(true).findNext()) setCfg(k, REGRAS_PADRAO[k]);
   });
@@ -486,7 +494,7 @@ function linha(tab, id, o, u) {
   if (tab === 'CLIENTES') return [id, u.email, u.nome, txt(o.nome), txt(o.cidade), txt(o.endereco), txt(o.telefoneLoja),
     o.status || '', ST[o.status] || '', dt(o.ultima), txt(o.contatoNome), txt(o.contatoTel), o.nVisitas || 0,
     o.proxTipo || '', o.proxData ? String(o.proxData).replace('T', ' ') : '', links([o.fotoFachada]), links([o.fotoVitrine]),
-    dt(o.criado), now, J, PERIOD[o.periodicidade] || ''];
+    dt(o.criado), now, J, PERIOD[o.periodicidade] || '', txt(o.codigoCentral), dt(o.cadEnviadoEm), o.vinculo ? VINC[o.vinculo.st] || '' : ''];
   return [id, u.email, u.nome, o.data, hora(o.ts), o.clienteId, txt(o.clienteNome), txt(o.cidade), o.status, ST[o.status] || '',
     txt(o.contatoNome), txt(o.contatoTel), txt(o.cargo), txt(o.fornecedor), txt(o.precos), txt(o.obs), o.proxTipo || '',
     o.proxData ? String(o.proxData).replace('T', ' ') : '', links(o.fotosFachada), links(o.fotosVitrine), mapa(o.gps),
@@ -513,17 +521,120 @@ function salvar(u, b) {
   try {
     const parada = tab === 'VISITAS' && !u.pj ? prepararVisitaRota(o, u, R) : null;
     const sh = aba(tab);
-    const row = linha(tab, id, o, u);
     const hit = sh.getRange('A:A').createTextFinder(id).matchEntireCell(true).findNext();
     if (hit) {
       const dono = String(sh.getRange(hit.getRow(), 2).getValue()).toLowerCase();
       if (dono !== u.email) throw erro('Este registro pertence a outro vendedor', 'negado');
+    }
+    if (tab === 'CLIENTES') {
+      // o vínculo é controlado só pelo servidor: vale o que está na planilha, não o que veio do celular
+      let ant = null;
+      if (hit) { try { ant = JSON.parse(sh.getRange(hit.getRow(), CAB.CLIENTES.indexOf('json') + 1).getValue()).vinculo; } catch (e) {} }
+      delete o.vinculo;
+      // distribuidor não tem comissão da Villa: nada vai para a base
+      if (u.dist) delete o.codigoCentral;
+      if (o.codigoCentral) o.vinculo = vincularComissao(id, o, u.nome, ant);
+    }
+    const row = linha(tab, id, o, u);
+    if (hit) {
       sh.getRange(hit.getRow(), 1, 1, row.length).setValues([row]);
     } else sh.appendRow(row);
     if (tab === 'VISITAS') gravarPedido(id, o, u);
     if (parada) marcarParadaVisitada(parada, id, o, R);
   } finally { lock.releaseLock(); }
+  if (tab === 'CLIENTES') return o.vinculo ? { vinculo: o.vinculo } : {};
   return tab === 'VISITAS' && !u.pj ? { pontos: o.pontos, rotaOk: o.rotaOk, rotaDist: o.rotaDist } : {};
+}
+
+/* ---------------- base de comissão (v10) ---------------- */
+/** A base é a aba que recebe as respostas do formulário de clientes. O cálculo da comissão procura o código e usa a
+ *  PRIMEIRA linha encontrada (vendedor e data). Por isso: nunca repete um código, nunca altera linha que não foi
+ *  criada pelo app e localiza as colunas pelo cabeçalho. A linha do app leva a marca "APP VENDAS <id do cliente>". */
+const VINC = { ok: 'REGISTRADO', outro: 'CÓDIGO DE OUTRO VENDEDOR', pend: 'PENDENTE' };
+const BC = { cod: 'CÓDIGO CLIENTE', data: 'Carimbo de data/hora', usu: 'USUARIO', lanc: 'TIPO LANÇAMENTO', obs: 'OBSERVAÇÕES',
+  tipo: 'TIPO DE VENDA', nome: 'RAZÃO SOCIAL / CLIENTE' };
+function abrirBaseComissao() {
+  const v = getCfg('BASE_COMISSAO');
+  if (!v) return null;
+  const m = v.match(/[-\w]{25,}/);
+  if (!m) throw erro('BASE_COMISSAO inválida: cole o link da planilha.');
+  const shs = SpreadsheetApp.openById(m[0]).getSheets();
+  for (let i = 0; i < shs.length; i++) {
+    if (!shs[i].getLastColumn()) continue;
+    const h = shs[i].getRange(1, 1, 1, shs[i].getLastColumn()).getValues()[0].map(function (x) { return String(x).trim(); });
+    const c = {};
+    Object.keys(BC).forEach(function (k) { c[k] = h.indexOf(BC[k]) + 1; });
+    if (Object.keys(c).every(function (k) { return c[k] > 0; })) return { sh: shs[i], c: c };
+  }
+  throw erro('Nenhuma aba da base de comissão tem as colunas ' + Object.keys(BC).map(function (k) { return BC[k]; }).join(', ') + '.');
+}
+function colBase(b, k) { return b.sh.getRange(1, b.c[k], b.sh.getLastRow(), 1).getValues().map(function (r) { return r[0]; }); }
+/** Registra o código do cliente. Falha aqui não impede salvar o cliente: volta como pendente. Chamar dentro do lock. */
+function vincularComissao(id, o, nome, ant) {
+  const cod = String(o.codigoCentral).trim(), tipo = String(o.tipoVenda || 'CLIENTE NOVO');
+  const r = function (st, msg) { return { st: st, codigo: cod, tipo: tipo, em: Date.now(), msg: msg || '' }; };
+  if (ant && ant.st === 'ok' && ant.codigo === cod && ant.tipo === tipo) return ant;
+  if (!/^\d{1,6}$/.test(cod)) return r('pend', 'Código inválido');
+  try {
+    const b = abrirBaseComissao();
+    if (!b) return r('pend', 'BASE_COMISSAO não configurada');
+    const usu = String(nome).trim().toUpperCase(), marca = 'APP VENDAS ' + id;
+    const cods = colBase(b, 'cod'), usus = colBase(b, 'usu'), datas = colBase(b, 'data'), obs = colBase(b, 'obs');
+    const minha = obs.indexOf(marca);
+    const dono = cods.findIndex(function (x, i) { return i > 0 && i !== minha && String(x).trim() === cod; });
+    if (dono > 0) {
+      const mesmo = String(usus[dono]).trim().toUpperCase() === usu;
+      // código corrigido para um já registrado: a linha antiga do app deixa de apontar para o cliente errado
+      if (minha > 0) b.sh.getRange(minha + 1, b.c.cod).setValue('');
+      return r(mesmo ? 'ok' : 'outro', mesmo ? 'Já estava registrado' : 'Código já registrado por outro vendedor');
+    }
+    let ln = minha + 1;
+    if (minha < 1) {
+      ln = cods.length;
+      while (ln > 1 && cods[ln - 1] === '' && usus[ln - 1] === '' && datas[ln - 1] === '') ln--;
+      ln++;
+      if (ln > b.sh.getMaxRows()) b.sh.insertRowAfter(b.sh.getMaxRows());
+      b.sh.getRange(ln, b.c.data).setValue(new Date(o.codigoEm || Date.now()));
+      b.sh.getRange(ln, b.c.usu).setValue(usu);
+      b.sh.getRange(ln, b.c.lanc).setValue('VENDA');
+      b.sh.getRange(ln, b.c.obs).setValue(marca);
+    }
+    b.sh.getRange(ln, b.c.tipo).setValue(txt(tipo));
+    b.sh.getRange(ln, b.c.nome).setValue(txt(o.razaoSocial || o.nome));
+    b.sh.getRange(ln, b.c.cod).setValue(Number(cod));
+    SpreadsheetApp.flush();
+    return r('ok');
+  } catch (e) { return r('pend', String(e && e.message || e)); }
+}
+/** Menu: só leitura. Confere se a base abre e se as colunas existem. */
+function testarBaseComissao() {
+  migrar();
+  let t;
+  try {
+    const b = abrirBaseComissao();
+    t = b ? 'Ligação certa com a aba ' + b.sh.getName() + ' (' + colBase(b, 'cod').filter(String).length + ' códigos, contando o cabeçalho). Nada foi gravado.'
+      : 'Cole o link da planilha da base na chave BASE_COMISSAO da aba CONFIG e teste de novo.';
+  } catch (e) { t = 'A ligação falhou: ' + (e && e.message || e); }
+  avisar(t); return t;
+}
+/** Menu: tenta de novo os códigos que ainda não chegaram à base (ex.: digitados antes de configurar BASE_COMISSAO). */
+function registrarCodigosPendentes() {
+  migrar();
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  let ok = 0, resto = 0;
+  try {
+    const sh = aba('CLIENTES'), n = sh.getLastRow(), jc = CAB.CLIENTES.indexOf('json') + 1;
+    for (let i = 2; i <= n; i++) {
+      let o; try { o = JSON.parse(sh.getRange(i, jc).getValue()); } catch (e) { continue; }
+      if (!o.codigoCentral || (o.vinculo && o.vinculo.codigo === String(o.codigoCentral) && o.vinculo.st !== 'pend')) continue;
+      o.vinculo = vincularComissao(String(sh.getRange(i, 1).getValue()), o, String(sh.getRange(i, 3).getValue()), o.vinculo);
+      sh.getRange(i, jc).setValue(JSON.stringify(o));
+      sh.getRange(i, CAB.CLIENTES.indexOf('base_comissao') + 1).setValue(VINC[o.vinculo.st]);
+      if (o.vinculo.st === 'ok') ok++; else resto++;
+    }
+  } finally { lock.releaseLock(); }
+  const t = ok + ' código(s) registrados' + (resto ? '; ' + resto + ' não registrados (veja a coluna base_comissao da aba CLIENTES)' : '') + '.';
+  avisar(t); return t;
 }
 
 /* ---------------- pedidos ---------------- */
