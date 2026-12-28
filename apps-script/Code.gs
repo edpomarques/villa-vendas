@@ -6,6 +6,8 @@
  * v8: coluna "vinculo" na aba VENDEDORES. PJ = representante comercial autônomo: usa o app para clientes,
  * pedidos e agenda, sem KM, rota, pontos, GPS nem controle diário de atividade (evita sinais de vínculo de emprego).
  *
+ * v9: vinculo = DISTRIBUIDOR: mesma visão do PJ, mas o pedido fechado vai para o WhatsApp da coluna "central_whatsapp".
+ *
  * Primeiro uso: menu "App Vendas" > "1. Configurar planilha" (ou rode a função setup).
  */
 const TZ = 'America/Sao_Paulo';
@@ -35,13 +37,13 @@ const CAB = {
     'produto', 'embalagem', 'quantidade', 'preco_embalagem', 'subtotal', 'total_pedido', 'volumes_pedido', 'condicoes',
     'vigencia_precos', 'atualizado_em'],
   METAS: ['mes', 'email', 'vendedor', 'meta_valor_rs', 'meta_visitas', 'meta_clientes_novos'],
-  VENDEDORES: ['email', 'nome', 'ativo', 'perfil', 'vinculo'],
+  VENDEDORES: ['email', 'nome', 'ativo', 'perfil', 'vinculo', 'central_whatsapp'],
   CONFIG: ['chave', 'valor']
 };
 const COLS = { km: 'KM', clientes: 'CLIENTES', visitas: 'VISITAS' };
 const ATIVO = /^(sim|s|true|ativo|1)$/i;
 const PERIOD = { diario: 'Diário', '2xsem': '2x por semana', semanal: 'Semanal', quinzenal: 'Quinzenal', mensal: 'Mensal' };
-const SCHEMA = '5';
+const SCHEMA = '6';
 /** Gamificação (v7): valores padrão das chaves da aba CONFIG. */
 const REGRAS_PADRAO = { META_ABORDAGENS_DIA: '4', PONTOS_VISITA: '1', PONTOS_REGISTRO_COMPLETO: '1', PONTOS_VENDA: '3', PONTOS_ROTA_100: '2', RAIO_GPS_M: '300' };
 
@@ -178,11 +180,22 @@ function setCfg(k, v) {
 /** Vendedores ativos, sem os gestores. pj = true quando a coluna vinculo da aba VENDEDORES diz PJ. */
 function vendedoresAtivos() {
   const sv = aba('VENDEDORES');
-  return (sv.getLastRow() > 1 ? sv.getRange(2, 1, sv.getLastRow() - 1, 5).getValues() : [])
+  return linhasVendedores(sv)
     .filter(function (r) { return r[0] && ATIVO.test(String(r[2]).trim()) && !/^gestor$/i.test(String(r[3]).trim()); })
-    .map(function (r) { return { email: String(r[0]).trim().toLowerCase(), nome: String(r[1] || r[0]).trim(), pj: ehPJ(r[4]) }; });
+    .map(function (r) { return { email: String(r[0]).trim().toLowerCase(), nome: String(r[1] || r[0]).trim(), pj: ehPJ(r[4]), dist: ehDist(r[4]) }; });
 }
-function ehPJ(v) { return /^pj$/i.test(String(v == null ? '' : v).trim()); }
+/** Linhas da aba VENDEDORES até a coluna central_whatsapp (planilhas antigas podem ter menos colunas). */
+function linhasVendedores(sh) {
+  return sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, Math.min(CAB.VENDEDORES.length, sh.getMaxColumns())).getValues() : [];
+}
+/** Distribuidor segue as mesmas regras do PJ (sem KM, rota, pontos nem GPS). */
+function ehPJ(v) { return /^pj$/i.test(String(v == null ? '' : v).trim()) || ehDist(v); }
+function ehDist(v) { return /^distribuidor$/i.test(String(v == null ? '' : v).trim()); }
+/** WhatsApp da central só com dígitos e com 55. Número incompleto volta vazio: o app avisa em vez de abrir uma conversa errada. */
+function foneCentral(v) {
+  const d = String(v == null ? '' : v).replace(/\D/g, '');
+  return /^\d{10,11}$/.test(d) ? '55' + d : /^55\d{10,11}$/.test(d) ? d : '';
+}
 function erro(msg, code) { const e = new Error(msg); e.code = code || 'erro'; return e; }
 function saida(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 function txt(s) { s = s == null ? '' : String(s); return /^[=+\-@]/.test(s) ? "'" + s : s; }
@@ -217,12 +230,12 @@ function doPost(e) {
 
 /* ---------------- login e sessão ---------------- */
 function vendedor(email) {
-  const c = CacheService.getScriptCache(), k = 'v8_' + email, h = c.get(k);
+  const c = CacheService.getScriptCache(), k = 'v9_' + email, h = c.get(k);
   if (h) return h === '-' ? null : JSON.parse(h);
   const sh = aba('VENDEDORES');
-  const rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues() : [];
+  const rows = linhasVendedores(sh);
   const r = rows.find(function (x) { return String(x[0]).trim().toLowerCase() === email && ATIVO.test(String(x[2]).trim()); });
-  const v = r ? { nome: String(r[1] || email).trim(), gestor: /^gestor$/i.test(String(r[3]).trim()), pj: ehPJ(r[4]) } : null;
+  const v = r ? { nome: String(r[1] || email).trim(), gestor: /^gestor$/i.test(String(r[3]).trim()), pj: ehPJ(r[4]), dist: ehDist(r[4]), central: ehDist(r[4]) ? foneCentral(r[5]) : '' } : null;
   c.put(k, v ? JSON.stringify(v) : '-', v ? 300 : 60);
   return v;
 }
@@ -244,7 +257,7 @@ function login(b) {
   Object.keys(tudo).forEach(function (k) {
     if (k.indexOf('s_') === 0) { try { if (JSON.parse(tudo[k]).exp < Date.now()) p.deleteProperty(k); } catch (e) { p.deleteProperty(k); } }
   });
-  return { token: token, email: email, nome: v.nome, gestor: v.gestor, pj: v.pj };
+  return { token: token, email: email, nome: v.nome, gestor: v.gestor, pj: v.pj, dist: v.dist, central: v.central };
 }
 
 function sessao(token) {
@@ -254,7 +267,7 @@ function sessao(token) {
   if (s.exp < Date.now()) throw erro('Sessão expirada', 'auth');
   const v = vendedor(s.email);
   if (!v) throw erro('Acesso desativado', 'auth');
-  return { email: s.email, nome: v.nome, gestor: v.gestor, pj: !!v.pj };
+  return { email: s.email, nome: v.nome, gestor: v.gestor, pj: !!v.pj, dist: !!v.dist, central: v.central || '' };
 }
 
 /* ---------------- dados ---------------- */
@@ -276,7 +289,7 @@ function dados(u) {
   // representante PJ não recebe rota (v8)
   const rota = u.pj ? [] : lerRoteiro().filter(function (p) { return p.email === u.email && p.data >= desde; })
     .sort(function (a, b) { return a.data === b.data ? a.ordem - b.ordem : a.data < b.data ? -1 : 1; }).slice(-150);
-  return { km: u.pj ? [] : km, clientes: mine('CLIENTES'), visitas: vis, metas: lerMetas(u.email), gestor: u.gestor, pj: u.pj,
+  return { km: u.pj ? [] : km, clientes: mine('CLIENTES'), visitas: vis, metas: lerMetas(u.email), gestor: u.gestor, pj: u.pj, dist: u.dist, central: u.central,
     rota: rota, regras: regras(), hoje: hojeIso, feriados: feriadosProximos(hojeIso) };
 }
 
@@ -724,14 +737,14 @@ function gerarRelatorio(dias, teste) {
     h += '</table><p style="font-size:12px;color:#6f5e50;margin:6px 0 0">Abordagem válida: visita da rota com GPS a até ' + R.raio + ' m da parada (mais a precisão do GPS) ou visita fora da rota com GPS. Pontos: visita ' + R.visita + ', registro completo +' + R.completo + ', venda +' + R.venda + ', rota do dia 100% +' + R.rota100 + '.</p>';
   }
   if (reps.length) {
-    h += '<h3 style="margin:18px 0 6px">Representantes PJ · resultado</h3><table style="border-collapse:collapse;width:100%"><tr><th ' + th + '>Representante</th><th ' + th + '>Pedidos</th><th ' + th + '>Valor</th><th ' + th + '>Clientes novos</th></tr>';
+    h += '<h3 style="margin:18px 0 6px">Representantes PJ e distribuidores · resultado</h3><table style="border-collapse:collapse;width:100%"><tr><th ' + th + '>Representante</th><th ' + th + '>Pedidos</th><th ' + th + '>Valor</th><th ' + th + '>Clientes novos</th></tr>';
     reps.forEach(function (v) {
       const pv = vis.filter(function (x) { return x.uid === v.email && x.pedido && x.pedido.total; });
       const val = pv.reduce(function (s, x) { return s + x.pedido.total; }, 0);
       const nov = cli.filter(function (c) { return c.uid === v.email && c.criado && DS[isoDia(new Date(c.criado))]; }).length;
-      h += '<tr><td ' + td + '><b>' + esc(v.nome) + '</b></td><td ' + tdr + '>' + pv.length + '</td><td ' + tdr + '>' + (val ? reais(val) : '–') + '</td><td ' + tdr + '>' + nov + '</td></tr>';
+      h += '<tr><td ' + td + '><b>' + esc(v.nome) + '</b>' + (v.dist ? ' (distribuidor)' : '') + '</td><td ' + tdr + '>' + pv.length + '</td><td ' + tdr + '>' + (val ? reais(val) : '–') + '</td><td ' + tdr + '>' + nov + '</td></tr>';
     });
-    h += '</table><p style="font-size:12px;color:#6f5e50;margin:6px 0 0">Representantes PJ aparecem só com resultado comercial: sem KM, horários, rota, pontos ou alertas de atividade. Os valores não entram nos totais acima.</p>';
+    h += '</table><p style="font-size:12px;color:#6f5e50;margin:6px 0 0">Representantes PJ e distribuidores aparecem só com resultado comercial: sem KM, horários, rota, pontos ou alertas de atividade. Os valores não entram nos totais acima.</p>';
   }
   const nv = vis.filter(function (x) { return GRUPO[x.status] === 'nao_venda'; });
   if (nv.length) {
