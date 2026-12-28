@@ -23,7 +23,11 @@ const CAB = {
     'contato', 'telefone_contato', 'cargo', 'fornecedor_atual', 'precos_praticados', 'observacao', 'proximo_tipo',
     'proximo_data', 'fotos_fachada', 'fotos_vitrine', 'gps', 'precisao_gps_m', 'atualizado_em', 'json'],
   RESUMO_DIARIO: ['data', 'vendedor', 'email', 'km_rodados', 'situacao_km', 'visitas', 'vendas', 'degustacoes',
-    'negociacoes', 'nao_vendas', 'conversao_%', 'primeira_visita', 'ultima_visita', 'visitas_sem_gps', 'agenda_atrasada'],
+    'negociacoes', 'nao_vendas', 'conversao_%', 'primeira_visita', 'ultima_visita', 'visitas_sem_gps', 'agenda_atrasada',
+    'rota_planejada', 'rota_visitada', 'rota_nao_atendida', 'rota_pendente', 'fora_do_raio', 'abordagens_validas', 'meta_abordagens', 'pontos'],
+  ROTEIRO: ['id', 'semana', 'data', 'dia', 'ordem', 'email', 'vendedor', 'cliente', 'categoria', 'endereco', 'bairro', 'cidade',
+    'telefone', 'lat', 'lng', 'objetivo', 'status', 'visita_id', 'visitado_em', 'resultado', 'pontos', 'dist_m', 'obs',
+    'place_id', 'mapa', 'gps_ok', 'foto'],
   PEDIDOS: ['pedido_id', 'item', 'data', 'hora', 'email', 'vendedor', 'cliente_id', 'cliente', 'cidade', 'tabela_preco',
     'produto', 'embalagem', 'quantidade', 'preco_embalagem', 'subtotal', 'total_pedido', 'volumes_pedido', 'condicoes',
     'vigencia_precos', 'atualizado_em'],
@@ -34,7 +38,9 @@ const CAB = {
 const COLS = { km: 'KM', clientes: 'CLIENTES', visitas: 'VISITAS' };
 const ATIVO = /^(sim|s|true|ativo|1)$/i;
 const PERIOD = { diario: 'Diário', '2xsem': '2x por semana', semanal: 'Semanal', quinzenal: 'Quinzenal', mensal: 'Mensal' };
-const SCHEMA = '3';
+const SCHEMA = '4';
+/** Gamificação (v7): valores padrão das chaves da aba CONFIG. */
+const REGRAS_PADRAO = { META_ABORDAGENS_DIA: '4', PONTOS_VISITA: '1', PONTOS_REGISTRO_COMPLETO: '1', PONTOS_VENDA: '3', PONTOS_ROTA_100: '2', RAIO_GPS_M: '300' };
 
 /* ---------------- menu e configuração ---------------- */
 function onOpen() {
@@ -46,6 +52,7 @@ function onOpen() {
     .addItem('Enviar relatório de HOJE (teste)', 'relatorioHoje')
     .addSeparator()
     .addItem('3. Criar linhas de metas do mês', 'criarMetasMes')
+    .addItem('Ver rota e pontos da semana', 'verRotaDaSemana')
     .addItem('Atualizar estrutura da planilha', 'migrarAgora')
     .addToUi();
 }
@@ -89,6 +96,7 @@ function aba(n) { return planilha().getSheetByName(n); }
 function garantirAba(n, ss) {
   ss = ss || planilha();
   const sh = ss.getSheetByName(n) || ss.insertSheet(n);
+  if (sh.getMaxColumns() < CAB[n].length) sh.insertColumnsAfter(sh.getMaxColumns(), CAB[n].length - sh.getMaxColumns());
   if (sh.getLastRow() === 0) {
     sh.appendRow(CAB[n]);
     sh.setFrozenRows(1);
@@ -112,6 +120,9 @@ function migrar() {
   if (p.getProperty('SCHEMA') === SCHEMA) return;
   Object.keys(CAB).forEach(function (n) { garantirAba(n); });
   if (!aba('CONFIG').getRange('A:A').createTextFinder('FERIADOS').matchEntireCell(true).findNext()) setCfg('FERIADOS', '');
+  Object.keys(REGRAS_PADRAO).forEach(function (k) {
+    if (!aba('CONFIG').getRange('A:A').createTextFinder(k).matchEntireCell(true).findNext()) setCfg(k, REGRAS_PADRAO[k]);
+  });
   p.setProperty('SCHEMA', SCHEMA);
 }
 /** Menu: cria uma linha por vendedor ativo para o mês atual na aba METAS (não apaga nada). */
@@ -246,7 +257,171 @@ function dados(u) {
   const mine = function (t) { return ler(t).filter(function (o) { return o.uid === u.email; }); };
   const vis = mine('VISITAS').sort(function (a, b) { return (b.ts || 0) - (a.ts || 0); }).slice(0, 600);
   const km = mine('KM').sort(function (a, b) { return a.data < b.data ? 1 : -1; }).slice(0, 120);
-  return { km: km, clientes: mine('CLIENTES'), visitas: vis, metas: lerMetas(u.email), gestor: u.gestor };
+  const hojeIso = isoDia(new Date());
+  const desde = somaDias(hojeIso, -28);
+  const rota = lerRoteiro().filter(function (p) { return p.email === u.email && p.data >= desde; })
+    .sort(function (a, b) { return a.data === b.data ? a.ordem - b.ordem : a.data < b.data ? -1 : 1; }).slice(-150);
+  return { km: km, clientes: mine('CLIENTES'), visitas: vis, metas: lerMetas(u.email), gestor: u.gestor,
+    rota: rota, regras: regras(), hoje: hojeIso, feriados: feriadosProximos(hojeIso) };
+}
+
+/* ---------------- rota da semana e pontos (v7) ---------------- */
+function regras() {
+  const n = function (k) { const v = Number(String(getCfg(k) || REGRAS_PADRAO[k]).replace(',', '.')); return isFinite(v) ? v : Number(REGRAS_PADRAO[k]); };
+  return { meta: n('META_ABORDAGENS_DIA'), visita: n('PONTOS_VISITA'), completo: n('PONTOS_REGISTRO_COMPLETO'),
+    venda: n('PONTOS_VENDA'), rota100: n('PONTOS_ROTA_100'), raio: n('RAIO_GPS_M'), folgaMax: 200 };
+}
+/** Feriados de 45 dias para trás até 15 dias à frente (o app usa para não contar a sequência nesses dias). */
+function feriadosProximos(hojeIso) {
+  const out = [];
+  for (let d = somaDias(hojeIso, -45); d <= somaDias(hojeIso, 15); d = somaDias(d, 1)) if (feriados(+d.slice(0, 4))[d]) out.push(d);
+  return out;
+}
+function isoDe(v) {
+  if (v instanceof Date) return isoDia(v);
+  const s = String(v || '').trim().replace(/^'/, '');
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (m) return m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+  return s.slice(0, 10);
+}
+function geo(v) { if (v === '' || v == null) return null; const n = Number(String(v).replace(',', '.')); return isFinite(n) && n !== 0 ? n : null; }
+function distM(a, b) {
+  const R = 6371000, t = Math.PI / 180, dLat = (b.lat - a.lat) * t, dLng = (b.lng - a.lng) * t;
+  const s = Math.pow(Math.sin(dLat / 2), 2) + Math.cos(a.lat * t) * Math.cos(b.lat * t) * Math.pow(Math.sin(dLng / 2), 2);
+  return Math.round(2 * R * Math.asin(Math.sqrt(s)));
+}
+/** GPS do registro x coordenadas da parada: válido até RAIO_GPS_M + precisão do GPS (folga de no máximo 200 m). */
+function conferirGps(p, g, R) {
+  if (!g || g.lat == null) return { dist: null, ok: false, rot: 'SEM GPS' };
+  if (p.lat == null || p.lng == null) return { dist: null, ok: true, rot: 'SIM (parada sem coordenadas)' };
+  const d = distM({ lat: Number(g.lat), lng: Number(g.lng) }, p);
+  const ok = d <= R.raio + Math.min(R.folgaMax, Math.max(0, Number(g.acc) || 0));
+  return { dist: d, ok: ok, rot: ok ? 'SIM' : 'NÃO' };
+}
+/** Abordagem válida: visita da rota com GPS no local da parada; visita fora da rota com GPS. */
+function abordagemOk(v) { return v.roteiroId ? v.rotaOk === true : !!(v.gps && v.gps.lat != null); }
+function registroCompleto(v) {
+  const cargo = String(v.cargo || '').trim(), prox = v.proxTipo && v.proxData, nv = String(v.status || '').indexOf('nv_') === 0;
+  return !!cargo && !!(prox || nv);
+}
+function pontosVisita(v, R) {
+  if (!abordagemOk(v)) return 0;
+  return R.visita + (registroCompleto(v) ? R.completo : 0) + (v.status === 'venda' ? R.venda : 0);
+}
+/** Chave FERIAS_VENDEDORES (CONFIG): "email: dd/mm/aaaa a dd/mm/aaaa", várias separadas por ";" ou em linhas repetidas. */
+function emFerias(email, iso) {
+  const sh = aba('CONFIG');
+  const txts = sh && sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues()
+    .filter(function (r) { return String(r[0]).trim() === 'FERIAS_VENDEDORES'; }).map(function (r) { return String(r[1]); }) : [];
+  return txts.join(';').split(/[;\n]+/).some(function (t) {
+    const m = t.match(/^\s*([^:\s]+@[^:\s]+)\s*:\s*(\d{1,2}\/\d{1,2}\/\d{4})\s*(?:a|até|-)\s*(\d{1,2}\/\d{1,2}\/\d{4})/i);
+    return m && m[1].toLowerCase() === email && iso >= isoDe(m[2]) && iso <= isoDe(m[3]);
+  });
+}
+/** Lê a aba ROTEIRO pelo nome das colunas (a tarefa semanal grava as paradas). */
+function lerRoteiro() {
+  const sh = aba('ROTEIRO');
+  if (!sh || sh.getLastRow() < 2) return [];
+  const H = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) { return String(h).trim(); });
+  const ix = {}; H.forEach(function (h, i) { if (h && ix[h] == null) ix[h] = i; });
+  return sh.getRange(2, 1, sh.getLastRow() - 1, H.length).getValues().map(function (r, k) {
+    const g = function (n) { return ix[n] == null ? '' : r[ix[n]]; };
+    const ve = g('visitado_em');
+    return {
+      row: k + 2, id: String(g('id')).trim(), semana: isoDe(g('semana')), data: isoDe(g('data')), dia: String(g('dia')),
+      ordem: Number(g('ordem')) || 0, email: String(g('email')).trim().toLowerCase(), vendedor: String(g('vendedor')),
+      cliente: String(g('cliente')), categoria: String(g('categoria')), endereco: String(g('endereco')), bairro: String(g('bairro')),
+      cidade: String(g('cidade')), telefone: String(g('telefone')), lat: geo(g('lat')), lng: geo(g('lng')), objetivo: String(g('objetivo')),
+      status: String(g('status') || 'PLANEJADO').trim().toUpperCase() || 'PLANEJADO', visitaId: String(g('visita_id')),
+      visitadoEm: ve instanceof Date ? ve.getTime() : (ve ? new Date(ve).getTime() || null : null), resultado: String(g('resultado')),
+      pontos: Number(g('pontos')) || 0, dist: g('dist_m') === '' ? null : Number(g('dist_m')), gpsOk: String(g('gps_ok')),
+      obs: String(g('obs')), mapa: String(g('mapa')), placeId: String(g('place_id'))
+    };
+  }).filter(function (p) { return p.id && p.email; });
+}
+/** Atualiza colunas de uma parada (por nome de coluna). Deve ser chamada dentro do lock. */
+function gravarParada(row, campos) {
+  const sh = garantirAba('ROTEIRO');
+  const H = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) { return String(h).trim(); });
+  const rg = sh.getRange(row, 1, 1, H.length), vals = rg.getValues()[0];
+  Object.keys(campos).forEach(function (k) { const i = H.indexOf(k); if (i >= 0) vals[i] = campos[k]; });
+  rg.setValues([vals]);
+}
+function paradaDoVendedor(id, email) {
+  const p = lerRoteiro().find(function (x) { return x.id === String(id); });
+  if (!p) throw erro('Parada da rota não encontrada (' + id + ').', 'negado');
+  if (p.email !== email) throw erro('Esta parada da rota pertence a outro vendedor', 'negado');
+  return p;
+}
+/** Visita registrada a partir de uma parada da rota: confere o GPS e calcula os pontos. */
+function prepararVisitaRota(o, u, R) {
+  delete o.rotaDist; delete o.rotaOk;
+  let p = null;
+  if (o.roteiroId) {
+    try { p = paradaDoVendedor(o.roteiroId, u.email); } catch (e) { delete o.roteiroId; }
+  }
+  if (p) { const c = conferirGps(p, o.gps, R); o.rotaDist = c.dist; o.rotaOk = c.ok; o.rotaGps = c.rot; }
+  o.pontos = pontosVisita(o, R);
+  return p;
+}
+function marcarParadaVisitada(p, id, o, R) {
+  const c = conferirGps(p, o.gps, R);
+  gravarParada(p.row, { status: 'VISITADO', visita_id: id, visitado_em: new Date(o.ts || Date.now()), resultado: ST[o.status] || o.status,
+    pontos: o.pontos, dist_m: c.dist == null ? '' : c.dist, gps_ok: c.rot });
+}
+/** "Não consegui visitar": exige motivo e foto da fachada. Com GPS no local, a parada sai da conta da meta do dia. */
+function naoAtendido(u, b) {
+  const o = b.obj || {};
+  if (!String(o.motivo || '').trim()) throw erro('Informe o motivo de não ter visitado.', 'negado');
+  if (!(o.fotos || []).length) throw erro('A foto da fachada é obrigatória.', 'negado');
+  const R = regras();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const p = paradaDoVendedor(b.id, u.email);
+    if (p.status === 'VISITADO') return {};
+    const c = conferirGps(p, o.gps, R);
+    gravarParada(p.row, { status: 'NAO_ATENDIDO', visitado_em: new Date(o.ts || Date.now()), pontos: 0,
+      resultado: txt('Não atendido – ' + String(o.motivo).trim() + (String(o.obs || '').trim() ? ': ' + String(o.obs).trim() : '')),
+      dist_m: c.dist == null ? '' : c.dist, gps_ok: c.rot, foto: links(o.fotos) });
+  } finally { lock.releaseLock(); }
+  return {};
+}
+/** Menu: resumo da rota e dos pontos da semana atual, por vendedor. */
+function verRotaDaSemana() {
+  migrar();
+  const R = regras(), hojeIso = isoDia(new Date()), seg = somaDias(hojeIso, -((diaDe(hojeIso).getDay() + 6) % 7));
+  const dias = []; for (let d = seg; d <= hojeIso; d = somaDias(d, 1)) dias.push(d);
+  const vis = ler('VISITAS'), par = lerRoteiro();
+  const sv = aba('VENDEDORES');
+  const linhas = (sv.getLastRow() > 1 ? sv.getRange(2, 1, sv.getLastRow() - 1, 4).getValues() : [])
+    .filter(function (r) { return r[0] && ATIVO.test(String(r[2]).trim()) && !/^gestor$/i.test(String(r[3]).trim()); })
+    .map(function (r) {
+      const e = String(r[0]).trim().toLowerCase(), s = statsRota(e, dias, vis, par, R);
+      const futuras = par.filter(function (p) { return p.email === e && p.data > hojeIso && p.data <= somaDias(seg, 6); }).length;
+      return String(r[1] || e).trim() + ': ' + s.plan + ' paradas até hoje (' + s.vis + ' visitadas, ' + s.nao + ' não atendidas, ' + s.pend + ' pendentes, '
+        + s.fora + ' fora do raio) · abordagens ' + s.abord + '/' + s.meta + ' · ' + s.pontos + ' pontos · ' + futuras + ' paradas nos próximos dias';
+    });
+  const t = 'Semana de ' + seg.split('-').reverse().join('/') + ' até hoje\n\n' + linhas.join('\n');
+  Logger.log(t);
+  avisar(t);
+  return t;
+}
+/** Números de rota e pontos de um vendedor num conjunto de dias. */
+function statsRota(email, dias, visitas, paradas, R) {
+  const DS = {}; dias.forEach(function (d) { DS[d] = 1; });
+  const vv = visitas.filter(function (v) { return v.uid === email && DS[v.data]; });
+  const pp = paradas.filter(function (p) { return p.email === email && DS[p.data] && p.status !== 'CANCELADO'; });
+  const r = { plan: pp.length, vis: 0, nao: 0, pend: 0, fora: 0, abord: 0, meta: 0, pontos: 0, rota100: 0 };
+  pp.forEach(function (p) { if (p.status === 'VISITADO') r.vis++; else if (p.status === 'NAO_ATENDIDO') r.nao++; else r.pend++; });
+  vv.forEach(function (v) { if (abordagemOk(v)) r.abord++; if (v.roteiroId && v.rotaOk === false) r.fora++; r.pontos += pontosVisita(v, R); });
+  dias.forEach(function (d) {
+    const pd = pp.filter(function (p) { return p.data === d; });
+    const naoOk = pd.filter(function (p) { return p.status === 'NAO_ATENDIDO' && /^SIM/.test(p.gpsOk); }).length;
+    if (pd.length) r.meta += Math.max(0, R.meta - naoOk);
+    if (pd.length && pd.every(function (p) { return p.status !== 'PLANEJADO'; })) { r.rota100++; r.pontos += R.rota100; }
+  });
+  return r;
 }
 
 /** Painel do gestor: dados de toda a equipe no mês pedido (somente perfil GESTOR). */
@@ -256,17 +431,25 @@ function painel(u, b) {
   const sv = aba('VENDEDORES');
   const vend = (sv.getLastRow() > 1 ? sv.getRange(2, 1, sv.getLastRow() - 1, 4).getValues() : [])
     .filter(function (r) { return r[0] && ATIVO.test(String(r[2]).trim()) && !/^gestor$/i.test(String(r[3]).trim()); })
-    .map(function (r) { return { email: String(r[0]).trim().toLowerCase(), nome: String(r[1] || r[0]).trim() }; });
+    .map(function (r) { const e = String(r[0]).trim().toLowerCase(); return { email: e, nome: String(r[1] || r[0]).trim(), ferias: emFerias(e, isoDia(new Date())) }; });
   const todas = ler('VISITAS');
   const ultPed = {};
   todas.forEach(function (v) { if (v.pedido && v.pedido.total && (!ultPed[v.clienteId] || v.ts > ultPed[v.clienteId].ts)) ultPed[v.clienteId] = { ts: v.ts, total: v.pedido.total }; });
   const leve = function (v) { const o = Object.assign({}, v); delete o.fotosFachada; delete o.fotosVitrine; delete o.fotoFachada; delete o.fotoVitrine; return o; };
   const clientes = ler('CLIENTES').map(function (c) { const o = leve(c); if (ultPed[c.id]) { o.ultPedido = ultPed[c.id].ts; o.ultPedidoValor = ultPed[c.id].total; } return o; });
+  // rota da semana atual (segunda a domingo), mesmo que a semana atravesse a virada do mês
+  const hojeIso = isoDia(new Date()), seg = somaDias(hojeIso, -((diaDe(hojeIso).getDay() + 6) % 7)), dom = somaDias(seg, 6);
+  const semVis = todas.filter(function (v) { return v.data >= seg && v.data <= dom; }).map(function (v) {
+    return { uid: v.uid, data: v.data, ts: v.ts, status: v.status, roteiroId: v.roteiroId || null, rotaOk: v.rotaOk, rotaDist: v.rotaDist,
+      gps: v.gps ? { lat: v.gps.lat, lng: v.gps.lng, acc: v.gps.acc } : null, cargo: v.cargo, proxTipo: v.proxTipo, proxData: v.proxData, clienteNome: v.clienteNome };
+  });
+  const semPar = lerRoteiro().filter(function (p) { return p.data >= seg && p.data <= dom; });
   return {
     mes: mes, vendedores: vend, metas: lerMetas().filter(function (m) { return m.mes === mes; }),
     visitas: todas.filter(function (v) { return String(v.data).slice(0, 7) === mes; }).map(leve),
     km: ler('KM').filter(function (k) { return String(k.data).slice(0, 7) === mes; }).map(function (k) { return { uid: k.uid, data: k.data, kmIni: k.kmIni, kmFim: k.kmFim }; }),
-    clientes: clientes
+    clientes: clientes,
+    rota: { seg: seg, dom: dom, hoje: hojeIso, paradas: semPar, visitas: semVis, regras: regras(), feriados: feriadosProximos(hojeIso) }
   };
 }
 
@@ -287,6 +470,7 @@ function linha(tab, id, o, u) {
 }
 
 function salvar(u, b) {
+  if (b.col === 'rota') return naoAtendido(u, b);
   const tab = COLS[b.col];
   if (!tab) throw erro('Tipo de registro inválido', 'negado');
   const id = String(b.id || '');
@@ -296,9 +480,11 @@ function salvar(u, b) {
   if (tab === 'KM' && o.kmFim != null && Number(o.kmFim) < Number(o.kmIni)) throw erro('KM final menor que o inicial', 'negado');
   if (tab === 'VISITAS' && !ST[o.status]) throw erro('Status de visita inválido', 'negado');
   if (tab === 'VISITAS') o.pedido = limparPedido(o.pedido);
+  const R = regras();
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
+    const parada = tab === 'VISITAS' ? prepararVisitaRota(o, u, R) : null;
     const sh = aba(tab);
     const row = linha(tab, id, o, u);
     const hit = sh.getRange('A:A').createTextFinder(id).matchEntireCell(true).findNext();
@@ -308,8 +494,9 @@ function salvar(u, b) {
       sh.getRange(hit.getRow(), 1, 1, row.length).setValues([row]);
     } else sh.appendRow(row);
     if (tab === 'VISITAS') gravarPedido(id, o, u);
+    if (parada) marcarParadaVisitada(parada, id, o, R);
   } finally { lock.releaseLock(); }
-  return {};
+  return tab === 'VISITAS' ? { pontos: o.pontos, rotaOk: o.rotaOk, rotaDist: o.rotaDist } : {};
 }
 
 /* ---------------- pedidos ---------------- */
@@ -442,9 +629,10 @@ function gerarRelatorio(dias, teste) {
   const kmT = ler('KM').filter(function (o) { return DS[o.data]; });
   const visT = ler('VISITAS').filter(function (o) { return DS[o.data]; });
   const cli = ler('CLIENTES');
+  const R = regras(), par = lerRoteiro();
   const quando = function (ts) { return ts ? Utilities.formatDate(new Date(ts), TZ, multi ? 'dd/MM HH:mm' : 'HH:mm') : ''; };
 
-  const calc = function (v, km, vis) {
+  const calc = function (v, km, vis, ds) {
     const kk = km.filter(function (x) { return x.uid === v.email; });
     const vv = vis.filter(function (x) { return x.uid === v.email; }).sort(function (a, b) { return a.ts - b.ts; });
     const g = function (s) { return vv.filter(function (x) { return GRUPO[x.status] === s; }).length; };
@@ -457,25 +645,29 @@ function gerarRelatorio(dias, teste) {
       ini: vv.length ? quando(vv[0].ts) : '', fim: vv.length ? quando(vv[vv.length - 1].ts) : '',
       semGps: vv.filter(function (x) { return !x.gps; }).length,
       atras: cli.filter(function (c) { return c.uid === v.email && c.proxData && c.proxData < agora; }).length,
-      ped: vv.reduce(function (s, x) { return s + (x.pedido && x.pedido.total || 0); }, 0)
+      ped: vv.reduce(function (s, x) { return s + (x.pedido && x.pedido.total || 0); }, 0),
+      rota: statsRota(v.email, ds, vis, par, R),
+      ferias: ds.every(function (d) { return emFerias(v.email, d); })
     };
   };
   // o período sempre começa num dia útil: todos os vendedores aparecem, com alerta se não trabalharam
-  const L = vend.map(function (v) { return calc(v, kmT, visT); });
+  const L = vend.map(function (v) { return calc(v, kmT, visT, dias); });
   const km = kmT, vis = visT;
 
   // histórico na aba RESUMO_DIARIO: uma linha por vendedor e por dia (o teste de hoje não grava)
   const rs = aba('RESUMO_DIARIO');
   if (!teste) dias.forEach(function (dia) {
     const kmD = kmT.filter(function (o) { return o.data === dia; }), visD = visT.filter(function (o) { return o.data === dia; });
-    const LD = vend.map(function (v) { return calc(v, kmD, visD); });
+    const LD = vend.map(function (v) { return calc(v, kmD, visD, [dia]); });
     if (!diaDeDisparo(dia) && !LD.some(function (x) { return x.n || x.kmR !== '' || x.kmSt !== 'Não iniciado'; })) return; // fim de semana/feriado sem atividade
     if (rs.getLastRow() > 1) {
       const datas = rs.getRange(2, 1, rs.getLastRow() - 1, 1).getDisplayValues();
       for (let i = datas.length - 1; i >= 0; i--) if (datas[i][0] === dia || datas[i][0] === dia.split('-').reverse().join('/')) rs.deleteRow(i + 2);
     }
     LD.forEach(function (x) {
-      rs.appendRow(["'" + dia, x.v.nome, x.v.email, x.kmR, x.kmSt, x.n, x.venda, x.deg, x.neg, x.nv, x.conv, x.ini, x.fim, x.semGps, x.atras]);
+      const r = x.rota;
+      rs.appendRow(["'" + dia, x.v.nome, x.v.email, x.kmR, x.kmSt, x.n, x.venda, x.deg, x.neg, x.nv, x.conv, x.ini, x.fim, x.semGps, x.atras,
+        r.plan, r.vis, r.nao, r.pend, r.fora, r.abord, r.meta, r.pontos]);
     });
   });
 
@@ -491,11 +683,14 @@ function gerarRelatorio(dias, teste) {
   const tdr = 'style="padding:8px;border-bottom:1px solid #e4dacb;font-size:13px;text-align:right"';
   const card = function (rot, val) { return '<td style="padding:10px 14px;background:#f4f1ec;border-radius:8px;text-align:center"><div style="font-size:22px;font-weight:800">' + val + '</div><div style="font-size:12px;color:#6f5e50">' + rot + '</div></td>'; };
   const alerta = function (x) {
+    if (x.ferias && !x.n) return '<span style="color:#6f5e50">Férias</span>';
     const a = [];
     if (x.kmSt !== 'OK') a.push('KM ' + x.kmSt.toLowerCase());
     if (x.n === 0) a.push('sem visitas');
     if (x.semGps) a.push(x.semGps + ' sem GPS');
     if (x.atras) a.push(x.atras + ' agenda(s) atrasada(s)');
+    if (x.rota.pend) a.push(x.rota.pend + ' parada(s) da rota sem registro');
+    if (x.rota.fora) a.push(x.rota.fora + ' fora do raio');
     return a.length ? '<span style="color:#b42318">' + a.join(' · ') + '</span>' : '<span style="color:#1f7a45">OK</span>';
   };
   let h = '<div style="font-family:Arial,sans-serif;color:#22160d;max-width:760px">';
@@ -506,6 +701,15 @@ function gerarRelatorio(dias, teste) {
     h += '<tr><td ' + td + '><b>' + esc(x.v.nome) + '</b></td><td ' + tdr + '>' + (x.kmR === '' ? '–' : x.kmR) + '</td><td ' + tdr + '>' + x.n + '</td><td ' + tdr + '>' + x.venda + '</td><td ' + tdr + '>' + x.deg + '</td><td ' + tdr + '>' + x.neg + '</td><td ' + tdr + '>' + x.nv + '</td><td ' + tdr + '>' + x.conv + '%</td><td ' + td + '>' + (multi ? (x.ped ? reais(x.ped) : '–') : x.ini ? x.ini + ' – ' + x.fim : '–') + '</td><td ' + td + '>' + alerta(x) + '</td></tr>';
   });
   h += '</table>';
+  const LR = L.filter(function (x) { return x.rota.plan || x.rota.abord; });
+  if (LR.length) {
+    h += '<h3 style="margin:18px 0 6px">Rota e pontos</h3><table style="border-collapse:collapse;width:100%"><tr><th ' + th + '>Vendedor</th><th ' + th + '>Paradas</th><th ' + th + '>Visitadas</th><th ' + th + '>Não atendidas</th><th ' + th + '>Pendentes</th><th ' + th + '>Fora do raio</th><th ' + th + '>Abordagens / meta</th><th ' + th + '>Pontos</th></tr>';
+    LR.forEach(function (x) {
+      const r = x.rota, bate = r.meta ? r.abord >= r.meta : true;
+      h += '<tr><td ' + td + '><b>' + esc(x.v.nome) + '</b></td><td ' + tdr + '>' + r.plan + '</td><td ' + tdr + '>' + r.vis + '</td><td ' + tdr + '>' + r.nao + '</td><td ' + tdr + '>' + (r.pend ? '<span style="color:#b42318">' + r.pend + '</span>' : 0) + '</td><td ' + tdr + '>' + (r.fora ? '<span style="color:#b42318">' + r.fora + '</span>' : 0) + '</td><td ' + tdr + '><span style="color:' + (bate ? '#1f7a45' : '#b42318') + '">' + r.abord + ' / ' + r.meta + '</span></td><td ' + tdr + '><b>' + r.pontos + '</b>' + (r.rota100 ? ' <span style="color:#6f5e50">(' + r.rota100 + 'x rota 100%)</span>' : '') + '</td></tr>';
+    });
+    h += '</table><p style="font-size:12px;color:#6f5e50;margin:6px 0 0">Abordagem válida: visita da rota com GPS a até ' + R.raio + ' m da parada (mais a precisão do GPS) ou visita fora da rota com GPS. Pontos: visita ' + R.visita + ', registro completo +' + R.completo + ', venda +' + R.venda + ', rota do dia 100% +' + R.rota100 + '.</p>';
+  }
   const nv = vis.filter(function (x) { return GRUPO[x.status] === 'nao_venda'; });
   if (nv.length) {
     const mot = {};

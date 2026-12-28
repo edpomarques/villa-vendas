@@ -5,7 +5,7 @@ const app=$('#app');
 const ST={venda:{t:'Venda – negócio fechado',g:'ok'},deg_ag:{t:'Degustação agendada',g:'warn'},deg_re:{t:'Degustação realizada',g:'warn'},negoc:{t:'Em negociação',g:'info'},nv_preco:{t:'Não venda – preço',g:'bad'},nv_abertura:{t:'Não venda – sem abertura',g:'bad'},nv_propria:{t:'Não venda – produção própria',g:'bad'},nv_desist:{t:'Não venda – desistência',g:'bad'}};
 const GR={todos:'Todos',ok:'Vendas',warn:'Degustação',info:'Negociação',bad:'Não venda'};
 const PROX=['Visita','Ligação','Degustação','Entrega'];
-const S={sess:null,uid:'',nome:'',km:[],cli:[],vis:[],metas:[],pn:null,pmes:null,pnLoad:false,pnErr:'',phc:{},map:{},fila:[],view:'hoje',cid:null,v:null,kd:{},busy:false,up:null,filtro:'todos',busca:'',msg:'',ok:null,syncing:false};
+const S={sess:null,uid:'',nome:'',km:[],cli:[],vis:[],metas:[],rota:[],regras:null,fer:[],n:null,pn:null,pmes:null,pnLoad:false,pnErr:'',phc:{},map:{},fila:[],view:'hoje',cid:null,v:null,kd:{},busy:false,up:null,filtro:'todos',busca:'',msg:'',ok:null,syncing:false};
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const nid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const hoje=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
@@ -32,7 +32,7 @@ const CFG=window.VILLA_CONFIG||{};
 const idb=(()=>{let p;const open=()=>p||(p=new Promise((r,j)=>{const q=indexedDB.open('villa-vendas',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>r(q.result);q.onerror=()=>j(q.error)}));
   const tx=(m,f)=>open().then(db=>new Promise((r,j)=>{const t=db.transaction('kv',m);const q=f(t.objectStore('kv'));t.oncomplete=()=>r(q&&q.result);t.onerror=()=>j(t.error)}));
   return {get:k=>tx('readonly',s=>s.get(k)),set:(k,v)=>tx('readwrite',s=>s.put(v,k)),del:k=>tx('readwrite',s=>s.delete(k))}})();
-const salvarCache=()=>idb.set('cache',{email:S.uid,km:S.km,cli:S.cli,vis:S.vis,metas:S.metas}).catch(()=>{});
+const salvarCache=()=>idb.set('cache',{email:S.uid,km:S.km,cli:S.cli,vis:S.vis,metas:S.metas,rota:S.rota,regras:S.regras,fer:S.fer}).catch(()=>{});
 /* ---------- API (Google Apps Script) ---------- */
 async function api(acao,dados){
   if(!CFG.API_URL)throw Object.assign(new Error('App não configurado (API_URL).'),{code:'cfg'});
@@ -42,8 +42,14 @@ async function api(acao,dados){
   return j;
 }
 function upLocal(col,id,obj){const a=S[COL[col]];const o={...obj,id};const i=a.findIndex(x=>x.id===id);i<0?a.push(o):a[i]=o}
+/* aplica no aparelho um registro ainda não confirmado pelo servidor (inclui a marcação das paradas da rota) */
+function aplicarOp(op){
+  if(op.col==='rota'){const p=S.rota.find(x=>x.id===op.id);if(p&&p.status!=='VISITADO'){const c=confGps(p,op.obj.gps);p.status='NAO_ATENDIDO';p.gpsOk=c.ok?'SIM':(op.obj.gps?'NÃO':'SEM GPS');p.dist=c.dist;p.resultado='Não atendido – '+op.obj.motivo+(op.obj.obs?': '+op.obj.obs:'')}return}
+  upLocal(op.col,op.id,op.obj);
+  if(op.col==='visitas'&&op.obj.roteiroId){const p=S.rota.find(x=>x.id===op.obj.roteiroId);if(p){p.status='VISITADO';p.visitaId=op.id}}
+}
 async function put(col,id,obj){
-  obj={...obj,uid:S.uid};upLocal(col,id,obj);S.fila.push({col,id,obj});
+  obj={...obj,uid:S.uid};aplicarOp({col,id,obj});S.fila.push({col,id,obj});
   await idb.set('fila',S.fila);salvarCache();sync();
 }
 const refsIn=(o,a=[])=>{if(typeof o==='string'){if(o.startsWith('l:'))a.push(o.slice(2))}else if(Array.isArray(o))o.forEach(x=>refsIn(x,a));else if(o&&typeof o==='object')Object.values(o).forEach(x=>refsIn(x,a));return a};
@@ -190,6 +196,91 @@ function retCard(){
   return `<div class="card item" data-a="go" data-id="agenda"><h3>Retornos</h3><div class="mrow"><b>${t.p}%</b><span>em dia</span></div>${barra(t.n-t.atr,t.n,0)}
   <p class="mute" style="margin:8px 0 0">${t.atr?`<b class="tbad">${t.atr} atrasado(s)</b> · `:''}${hj} para hoje · ${t.n} clientes acompanhados. Toque para ver a lista.</p></div>`;
 }
+/* ---------- rota da semana e pontos (v7) ---------- */
+const RG=()=>S.regras||{meta:4,visita:1,completo:1,venda:3,rota100:2,raio:300,folgaMax:200};
+const isoL=dt=>dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
+const addDia=(iso,n)=>{const d=new Date(iso+'T12:00');d.setDate(d.getDate()+n);return isoL(d)};
+const segunda=iso=>addDia(iso,-((new Date(iso+'T12:00').getDay()+6)%7));
+const diaSem=iso=>new Date(iso+'T12:00').toLocaleDateString('pt-BR',{weekday:'short',day:'2-digit',month:'2-digit'}).replace('.','');
+const norm=x=>String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim();
+function distM(a,b){const R=6371000,t=Math.PI/180,dl=(b.lat-a.lat)*t,dg=(b.lng-a.lng)*t,s=Math.sin(dl/2)**2+Math.cos(a.lat*t)*Math.cos(b.lat*t)*Math.sin(dg/2)**2;return Math.round(2*R*Math.asin(Math.sqrt(s)))}
+function confGps(p,g){if(!g||g.lat==null)return {dist:null,ok:false};if(p.lat==null||p.lng==null)return {dist:null,ok:true};const R=RG(),d=distM(g,p);return {dist:d,ok:d<=R.raio+Math.min(R.folgaMax,Math.max(0,+g.acc||0))}}
+/* abordagem válida: visita da rota com GPS no local da parada, ou visita fora da rota com GPS */
+const abordOk=v=>v.roteiroId?v.rotaOk===true:!!(v.gps&&v.gps.lat!=null);
+const completo=v=>!!String(v.cargo||'').trim()&&!!((v.proxTipo&&v.proxData)||String(v.status||'').startsWith('nv_'));
+const ptsVis=(v,R=RG())=>abordOk(v)?R.visita+(completo(v)?R.completo:0)+(v.status==='venda'?R.venda:0):0;
+function diaRota(d,vis,par,R=RG()){
+  const vv=vis.filter(v=>v.data===d),pd=par.filter(p=>p.data===d&&p.status!=='CANCELADO');
+  const naoOk=pd.filter(p=>p.status==='NAO_ATENDIDO'&&/^SIM/.test(p.gpsOk||'')).length,pend=pd.filter(p=>p.status==='PLANEJADO').length,r100=pd.length>0&&!pend;
+  return {abord:vv.filter(abordOk).length,meta:pd.length?Math.max(0,R.meta-naoOk):0,pts:vv.reduce((s,v)=>s+ptsVis(v,R),0)+(r100?R.rota100:0),
+    plan:pd.length,pend,vis:pd.filter(p=>p.status==='VISITADO').length,nao:pd.filter(p=>p.status==='NAO_ATENDIDO').length,fora:vv.filter(v=>v.roteiroId&&v.rotaOk===false).length,r100,vendas:vv.filter(v=>v.status==='venda').length}
+}
+function ptsSemana(d){let t=0;for(let x=segunda(d);x<=d;x=addDia(x,1))t+=diaRota(x,S.vis,S.rota).pts;return t}
+/* dias seguidos batendo a meta de abordagens (fins de semana, feriados e dias sem rota não contam nem quebram) */
+function sequencia(d){
+  let n=0;const h=diaRota(d,S.vis,S.rota);if(h.meta&&h.abord>=h.meta)n++;
+  for(let i=1,x=addDia(d,-1);i<=28;i++,x=addDia(x,-1)){const w=new Date(x+'T12:00').getDay();if(!w||w===6||(S.fer||[]).includes(x))continue;
+    const s=diaRota(x,S.vis,S.rota);if(!s.plan)continue;if(s.meta&&s.abord>=s.meta)n++;else break}
+  return n;
+}
+const cidRota=p=>{const c=String(p.cidade||'').trim();if(CIDS.has(c))return c;const m=c.match(/^(.+?)\s*[-–\/,]\s*([A-Za-z]{2})$/);const t=m&&m[1].trim()+' - '+m[2].toUpperCase();return t&&CIDS.has(t)?t:''};
+const PST={PLANEJADO:['info','Pendente'],VISITADO:['ok','Visitado'],NAO_ATENDIDO:['warn','Não atendido'],CANCELADO:['bad','Cancelado']};
+function paradaHtml(p){
+  const [g,t]=PST[p.status]||['info',p.status],v=p.status==='VISITADO'?S.vis.find(x=>x.roteiroId===p.id):null,pts=v?ptsVis(v):0,tel=digits(p.telefone);
+  const ir=p.lat!=null?'https://www.google.com/maps/dir/?api=1&destination='+p.lat+','+p.lng+(p.placeId?'&destination_place_id='+encodeURIComponent(p.placeId):''):(p.mapa||'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(p.cliente+' '+p.endereco+' '+p.cidade));
+  return `<div class="card parada ${p.status==='PLANEJADO'?'':'feita'}"><div class="l1"><div><div class="nm">${p.ordem?p.ordem+'. ':''}${esc(p.cliente)}</div><div class="sub">${esc(p.categoria)}${p.bairro?' · '+esc(p.bairro):''}</div></div><span class="pill ${g}">${t}${v?' · '+pts+(pts===1?' pt':' pts'):''}</span></div>
+   <div class="sub">${esc(p.endereco)}${p.telefone?' · '+esc(p.telefone):''}</div>
+   ${v&&v.rotaOk===false?`<p class="q tbad" style="margin:6px 0 0">${v.rotaDist!=null?'GPS a '+nf(v.rotaDist)+' m da parada':'Visita sem GPS'}: fora do raio, não soma pontos.</p>`:''}
+   ${p.status==='NAO_ATENDIDO'&&p.resultado?`<div class="sub">${esc(p.resultado)}${p.gpsOk&&!/^SIM/.test(p.gpsOk)?' · <span class="tbad">GPS fora do local</span>':''}</div>`:''}
+   ${p.status==='PLANEJADO'?`${p.objetivo?`<details class="q obj"><summary>Abordagem sugerida</summary>${esc(p.objetivo)}</details>`:''}
+   <div class="pacts"><a class="btn sec" href="${esc(ir)}" target="_blank" rel="noopener">Como chegar</a>${tel?`<a class="btn sec" href="tel:${tel}">Ligar</a>`:'<span></span>'}<button class="btn" data-a="rvis" data-id="${esc(p.id)}">Registrar visita</button><button class="btn sec" data-a="rnao" data-id="${esc(p.id)}">Não consegui</button></div>`:''}</div>`;
+}
+function rotaHtml(){
+  const d=hoje(),seg=segunda(d),sem=S.rota.filter(p=>p.data>=seg&&p.data<=addDia(seg,6)&&p.status!=='CANCELADO');
+  if(!sem.length)return '';
+  const R=RG(),st=diaRota(d,S.vis,S.rota),seq=sequencia(d),atr=sem.filter(p=>p.data<d&&p.status==='PLANEJADO'),hj=sem.filter(p=>p.data===d),prox=sem.filter(p=>p.data>d);
+  const falta=Math.max(0,st.meta-st.abord);
+  const dias=[...new Set(prox.map(p=>p.data))];
+  return `<div class="card placar"><h3>Meu placar</h3>
+   <div class="stats pts"><div><b>${st.pts}</b><span>pontos hoje</span></div><div><b>${ptsSemana(d)}</b><span>na semana</span></div><div><b>${seq}</b><span>${seq===1?'dia seguido':'dias seguidos'} na meta</span></div></div>
+   ${st.meta?`<div class="mrow" style="margin-top:14px"><b>${st.abord} de ${st.meta}</b><span>abordagens hoje</span></div>${barra(st.abord,st.meta,0)}<p class="mute" style="margin:8px 0 0">${falta?`Faltam <b>${falta}</b> abordage${falta>1?'ns':'m'} para a meta do dia.`:'<b>Meta do dia batida!</b>'}${st.plan&&!st.pend?' Rota de hoje 100% resolvida: +'+R.rota100+' pontos.':''}</p>`:''}
+   <p class="mute" style="margin:8px 0 0;font-size:13px">Pontos: visita no local +${R.visita} · registro completo (cargo e próximo passo) +${R.completo} · venda +${R.venda} · rota do dia 100% +${R.rota100}. Só vale com o GPS ligado no local.</p></div>
+  <h3 class="sec">Minha rota de hoje</h3>
+  ${atr.length?`<div class="grp">Pendentes de dias anteriores (${atr.length})</div>${atr.map(paradaHtml).join('')}`:''}
+  <div class="grp">Hoje · ${esc(diaSem(d))} (${hj.length})</div>${hj.length?hj.map(paradaHtml).join(''):'<p class="empty" style="margin:0 0 14px">Nenhuma parada para hoje.</p>'}
+  ${prox.length?`<details class="card prox"><summary><b>Próximos dias da semana (${prox.length})</b></summary>${dias.map(x=>`<div class="grp">${esc(diaSem(x))}</div>${prox.filter(p=>p.data===x).map(paradaHtml).join('')}`).join('')}</details>`:''}`;
+}
+const MOT=['Fechado','Responsável ausente','Endereço não encontrado','Mudou / não existe mais','Recusou atendimento','Outro'];
+function vNao(){
+  const n=S.n,p=n&&S.rota.find(x=>x.id===n.rid);if(!p)return '<p class="empty">Parada não encontrada.</p><button class="btn sec" data-a="go" data-id="hoje">Voltar</button>';
+  return `<button class="back" data-a="go" data-id="hoje">‹ Rota</button><h2>Não consegui visitar</h2><p class="mute">${esc(p.cliente)} · ${esc(p.endereco)}</p>
+  <div class="card"><h3>Motivo <span class="req">*</span></h3><div class="chips">${MOT.map(m=>`<button class="chip ${n.motivo===m?'on':''}" data-a="nmot" data-id="${esc(m)}">${esc(m)}</button>`).join('')}</div>
+   <label class="f">Detalhes (opcional)<textarea data-f="n.obs">${esc(n.obs||'')}</textarea></label></div>
+  <div class="card"><h3>Foto da fachada <span class="req">*</span></h3>${phBox('n.foto','Foto da fachada',n.foto,1)}<p class="mute" style="margin:10px 0 0">Tire a foto no local, com o GPS ligado. Assim a parada sai da conta da meta do dia.</p></div>
+  <button class="btn" data-a="nsalvar" ${S.busy||S.up?'disabled':''}>${S.busy?'Salvando…':'Registrar'}</button>
+  <button class="btn sec" data-a="go" data-id="hoje">Cancelar</button>`;
+}
+async function salvarNao(){
+  const n=S.n,p=n&&S.rota.find(x=>x.id===n.rid);if(!p)return;
+  if(!n.motivo)return toast('Escolha o motivo.');if(!arr(n.foto).length)return toast('Tire a foto da fachada.');
+  S.busy=true;render();
+  try{const g=await gps();if(!g)toast('Registrado sem localização: ative o GPS para a parada sair da conta da meta.');
+    await put('rota',p.id,{motivo:n.motivo,obs:(n.obs||'').trim(),fotos:arr(n.foto),gps:g,ts:Date.now(),data:hoje()});
+    S.n=null;S.view='hoje';scrollTo(0,0);if(g)toast(p.cliente+': registrado como não atendido.')}catch(e){toast('Não foi possível salvar: '+(e.code||e.message))}
+  S.busy=false;render();
+}
+/* painel do gestor: rota e pontos da semana por vendedor */
+function rotaEquipe(D){
+  const RT=D.rota;if(!RT||!RT.paradas)return [];
+  const R=RT.regras||RG(),dias=[];for(let d=RT.seg;d<=RT.hoje;d=addDia(d,1))dias.push(d);
+  return D.vendedores.map(v=>{
+    const par=RT.paradas.filter(p=>p.email===v.email),vis=RT.visitas.filter(x=>x.uid===v.email);
+    if(!par.length&&!vis.some(abordOk))return null;
+    const T={pts:0,abord:0,meta:0,plan:0,vis:0,nao:0,fora:0};
+    dias.forEach(d=>{const s=diaRota(d,vis,par,R);for(const k in T)T[k]+=s[k]});
+    return {v,T,hj:diaRota(RT.hoje,vis,par,R),atr:par.filter(p=>p.data<RT.hoje&&p.status==='PLANEJADO').length,fut:par.filter(p=>p.data>RT.hoje&&p.status!=='CANCELADO').length};
+  }).filter(Boolean).sort((a,b)=>b.T.pts-a.T.pts);
+}
 function pedRes(){const p=montaPedido(S.v.ped,tabIdx());return p.itens.length?`<h3 style="margin:16px 0 6px">Resumo · tabela ${esc(p.tabela)}</h3>`+pedResumo(p):'<p class="empty" style="margin:14px 0 0">Nenhum item marcado. Sem itens, a venda é salva sem pedido.</p>'}
 
 /* ---------- views ---------- */
@@ -206,11 +297,12 @@ function vHoje(){
     <label class="f">KM final <span class="req">*</span><input inputmode="numeric" data-f="kd.fim" value="${esc(S.kd.fim||'')}" placeholder="Maior que ${nf(k.kmIni)}"></label>
     ${phBox('kd.ffim','Foto do hodômetro – final',S.kd.ffim,1)}
     <button class="btn" data-a="kmFim" ${S.busy?'disabled':''}>Encerrar dia</button>`}
-  else{km=`<h2>Dia encerrado</h2><div class="odo">${nf(k.kmFim-k.kmIni)}<small>km rodados</small></div>
+  else{const rs=diaRota(d,S.vis,S.rota);km=`<h2>Dia encerrado</h2><div class="odo">${nf(k.kmFim-k.kmIni)}<small>km rodados</small></div>
+    ${rs.meta||rs.abord?`<p class="q" style="margin:0 0 10px"><b>Resumo do dia:</b> ${rs.abord} abordage${rs.abord===1?'m':'ns'}${rs.meta?' (meta '+rs.meta+')':''} · ${rs.pts} pontos · ${rs.vendas} venda${rs.vendas===1?'':'s'}${rs.pend?` · <span class="tbad">${rs.pend} parada(s) sem registro</span>`:''}</p>`:''}
     <div class="kv"><div><span>Início · ${fh(k.hIni)}</span><b>${nf(k.kmIni)}</b></div><div><span>Fim · ${fh(k.hFim)}</span><b>${nf(k.kmFim)}</b></div></div>
     <div class="thumbs">${ths(k.fotosIni||k.fotoIni,'Hodômetro início')}${ths(k.fotosFim||k.fotoFim,'Hodômetro fim')}</div>`}
   const hist=[...S.km].filter(x=>x.kmFim!=null).sort((a,b)=>b.data<a.data?-1:1).slice(0,7);
-  return `<div class="card">${km}</div>
+  return `<div class="card">${km}</div>${rotaHtml()}
   <h3 style="margin:4px 0 10px">Hoje em números</h3>
   <div class="stats"><div><b>${vh.length}</b><span>Visitas</span></div><div><b>${cnt('ok')}</b><span>Vendas</span></div><div><b>${cnt('warn')}</b><span>Degustações</span></div><div><b>${cnt('bad')}</b><span>Não vendas</span></div></div>
   ${(()=>{const pv=vh.filter(x=>x.pedido&&x.pedido.total);return pv.length?`<p class="mute" style="margin:10px 0 0">Pedidos hoje: <b>${pv.length}</b> · <b>${brl(pv.reduce((s,x)=>s+x.pedido.total,0))}</b></p>`:''})()}
@@ -221,7 +313,7 @@ function vHoje(){
 function listaHtml(){
   const b=S.busca.trim().toLowerCase();
   const l=S.cli.filter(c=>(!b||((c.nome||'')+' '+(c.cidade||'')).toLowerCase().includes(b))&&(S.filtro==='todos'||(ST[c.status]&&ST[c.status].g===S.filtro))).sort((a,b)=>(b.ultima||0)-(a.ultima||0));
-  if(!l.length)return `<p class="empty">${S.cli.length?'Nenhum cliente neste filtro.':'Nenhum cliente ainda. Registre a primeira visita pelo botão +.'}</p>`;
+  if(!l.length)return `<p class="empty">${S.cli.length?'Nenhum cliente neste filtro.':'Nenhum cliente ainda. Cada cliente aparece aqui depois da primeira visita registrada.'+(S.rota.length?' Sua rota da semana está na aba Hoje.':' Registre a primeira visita pelo botão +.')}</p>`;
   return l.map(c=>`<div class="item" data-a="cli" data-id="${esc(c.id)}"><div class="l1"><div><div class="nm">${esc(c.nome)}</div><div class="sub">${esc(c.cidade)} · última visita ${fdt(c.ultima)}</div></div>${pill(c.status)}</div>${c.proxData?`<div class="sub">Próximo: ${esc(c.proxTipo)} em ${fdt(c.proxData)}</div>`:''}</div>`).join('');
 }
 function vClientes(){
@@ -256,7 +348,9 @@ function vVisita(){
   const v=S.v,novo=v.cid==='__novo',c=S.cli.find(x=>x.id===v.cid);
   const prim=novo||!c||!(c.nVisitas>0),nv=v.status&&v.status.startsWith('nv_');
   const opts=[...S.cli].sort((a,b)=>(a.nome||'').localeCompare(b.nome||'')).map(x=>`<option value="${esc(x.id)}" ${v.cid===x.id?'selected':''}>${esc(x.nome)} – ${esc(x.cidade)}</option>`).join('');
+  const pr=v.rid&&S.rota.find(x=>x.id===v.rid);
   return `<h2>Registrar visita</h2><p class="mute">Vendedor: ${esc(S.nome)} · ${new Date().toLocaleDateString('pt-BR')}</p>
+  ${pr?`<div class="card rotav"><b>Parada da rota:</b> ${esc(pr.cliente)}<br><span class="sub">Registre no local, com o GPS ligado: a visita só soma pontos a até ${RG().raio} m da parada.</span></div>`:''}
   <div class="card"><h3>Cliente</h3>
    <label class="f">Cliente <span class="req">*</span><select data-f="v.cid" data-r="1"><option value="">Selecione…</option><option value="__novo" ${novo?'selected':''}>+ Novo cliente</option>${opts}</select></label>
    ${novo?`<label class="f">Nome do estabelecimento <span class="req">*</span><input data-f="v.nn" value="${esc(v.nn||'')}"></label>
@@ -278,14 +372,15 @@ function vVisita(){
    <div class="row"><label class="f">Tipo<select data-f="v.ptipo"><option value="">Nenhum</option>${PROX.map(p=>`<option ${v.ptipo===p?'selected':''}>${p}</option>`).join('')}</select></label>
    <label class="f">Data e hora<input type="datetime-local" data-f="v.pdata" value="${esc(v.pdata||'')}"></label></div></div>
   <button class="btn" data-a="salvar" ${S.busy||S.up?'disabled':''}>${S.busy?'Salvando…':'Salvar visita'}</button>
-  <button class="btn sec" data-a="go" data-id="${c?'cliente':'hoje'}">Cancelar</button>`;
+  <button class="btn sec" data-a="go" data-id="${c&&!v.rid?'cliente':'hoje'}">Cancelar</button>`;
 }
 function vOk(){
   const o=S.ok;
   return `<div class="card" style="text-align:center"><h2>Visita registrada</h2><p class="mute">${esc(o.nome)} · ${fdt(o.ts)}</p>${pill(o.status)}
+  ${o.rid||o.pts?`<div class="ganho ${o.pts?'':'zero'}"><b>${o.pts?'+'+o.pts:'0'}</b> ponto${o.pts===1?'':'s'}</div>${o.rid&&!o.rotaOk?`<p class="q tbad" style="margin:0">${o.rotaDist!=null?'Seu GPS estava a '+nf(o.rotaDist)+' m da parada':'Visita sem GPS'}: fora do raio, não soma pontos.</p>`:''}${o.pts&&!o.comp?'<p class="mute" style="margin:6px 0 0">Dica: com cargo e próximo passo preenchidos, o registro vale +'+RG().completo+'.</p>':''}`:''}
   ${o.pedido?`<div style="text-align:left;margin-top:14px"><h3>Pedido · tabela ${esc(o.pedido.tabela)}</h3>${pedResumo(o.pedido)}</div>${pedLinks(o.pedido,o.nome,o.tel)}`:''}
   ${o.proxData?`<a class="btn ${o.pedido?'sec':''}" href="${esc(gcal(o.proxTipo+' – '+o.nome,o.proxData,'Villa Crocante · '+o.contato,o.local))}" target="_blank" rel="noopener">Adicionar ao Google Agenda</a>`:''}
-  <button class="btn ${o.proxData||o.pedido?'sec':''}" data-a="cli" data-id="${esc(o.cid)}">Ver cliente</button><button class="btn sec" data-a="nova">Registrar outra visita</button></div>`;
+  <button class="btn ${o.proxData||o.pedido?'sec':''}" data-a="cli" data-id="${esc(o.cid)}">Ver cliente</button>${o.rid?'<button class="btn" data-a="go" data-id="hoje">Voltar para a rota</button>':''}<button class="btn sec" data-a="nova">Registrar outra visita</button></div>`;
 }
 function vAgenda(){
   const now=Date.now(),d=hoje();
@@ -335,8 +430,11 @@ function vEquipe(){
   // onde agir
   const A=[];
   if(atual)L.forEach(x=>{if(x.m.valor&&x.proj<x.m.valor*.9){const f=Math.max(0,x.m.valor-x.real);A.push({g:'bad',t:`<b>${esc(x.v.nome)}</b>: ritmo para ${pct(x.proj,x.m.valor)}% da meta. Precisa de ${brl(du.rest?f/du.rest:f)} por dia útil.`})}});
-  if(atual&&new Date().getDay())L.forEach(x=>{if(!x.hojeVis&&new Date().getHours()>=11)A.push({g:'warn',t:`<b>${esc(x.v.nome)}</b>: nenhuma visita registrada hoje.`})});
+  if(atual&&new Date().getDay())L.forEach(x=>{if(!x.hojeVis&&!x.v.ferias&&new Date().getHours()>=11)A.push({g:'warn',t:`<b>${esc(x.v.nome)}</b>: nenhuma visita registrada hoje.`})});
   L.forEach(x=>{if(x.kmAberto)A.push({g:'warn',t:`<b>${esc(x.v.nome)}</b>: ${x.kmAberto} dia(s) com KM não encerrado.`});if(x.semGps)A.push({g:'warn',t:`<b>${esc(x.v.nome)}</b>: ${x.semGps} visita(s) sem GPS no mês.`})});
+  const RE=atual?rotaEquipe(D):[];
+  RE.forEach(x=>{if(x.atr)A.push({g:'warn',t:`<b>${esc(x.v.nome)}</b>: ${x.atr} parada(s) da rota de dias anteriores sem registro.`});if(x.T.fora)A.push({g:'bad',t:`<b>${esc(x.v.nome)}</b>: ${x.T.fora} visita(s) da rota com GPS fora do raio na semana.`});
+    if(x.hj.meta&&x.hj.abord<x.hj.meta&&new Date().getHours()>=16)A.push({g:'warn',t:`<b>${esc(x.v.nome)}</b>: ${x.hj.abord} de ${x.hj.meta} abordagens hoje.`})});
   const atr=L.flatMap(x=>x.rets.filter(y=>y.r.tipo==='ret'&&y.r.st==='atr').map(y=>({...y,n:x.v.nome}))).sort((a,b)=>b.r.at-a.r.at);
   const perdas=D.visitas.filter(x=>x.status==='nv_preco'),forn={};perdas.forEach(x=>{const f=(x.fornecedor||'').trim();if(f)forn[f]=(forn[f]||0)+1});
   const topF=Object.keys(forn).sort((a,b)=>forn[b]-forn[a])[0];
@@ -356,6 +454,9 @@ function vEquipe(){
   <h3 class="sec">Onde agir</h3>
   ${A.length||atr.length?`<div class="card acts">${A.map(a=>`<p class="act ${a.g}">${a.t}</p>`).join('')}
    ${atr.length?`<p class="act bad"><b>${atr.length} cliente(s) com retorno atrasado.</b> Os mais atrasados:</p><ul class="plist">${atr.slice(0,8).map(x=>`<li><span>${esc(x.c.nome)} <small>${esc(x.c.cidade)} · ${esc(x.r.mot)} · ${esc(x.n)}</small></span><b class="tbad">${x.r.at}d</b></li>`).join('')}</ul>`:''}</div>`:'<div class="card"><p class="mute" style="margin:0">Nada crítico agora. Equipe no ritmo.</p></div>'}
+  ${RE.length?`<h3 class="sec">Rota e pontos da semana</h3>${RE.map(x=>`<div class="card rank"><div class="l1"><div class="nm">${esc(x.v.nome)}</div><b>${x.T.pts} pts</b></div>
+   <div class="sub">Hoje: ${x.hj.abord} de ${x.hj.meta} abordagens · rota da semana ${pct(x.T.vis+x.T.nao,x.T.plan)}% resolvida até hoje · ${x.fut} parada(s) nos próximos dias</div>
+   <div class="mini">${kpi('Paradas até hoje',x.T.plan)}${kpi('Visitadas',x.T.vis)}${kpi('Não atendidas',x.T.nao)}${kpi('Pendentes',x.atr+(x.hj.pend?' + '+x.hj.pend+' hoje':''))}${kpi('Abordagens',x.T.abord+'/'+x.T.meta)}${kpi('Fora do raio',x.T.fora)}</div></div>`).join('')}`:''}
   <h3 class="sec">Ranking de vendedores</h3>
   ${L.length?L.map((x,i)=>`<div class="card rank"><div class="l1"><div class="nm"><span class="pos">${i+1}</span>${esc(x.v.nome)}</div><b>${brl(x.real)}</b></div>
    ${x.m.valor?`${barra(x.real,x.m.valor,atual?x.proj:0)}<div class="sub">${pct(x.real,x.m.valor)}% da meta de ${brl(x.m.valor)}${atual?` · projeção ${pct(x.proj,x.m.valor)}%`:''}</div>`:'<div class="sub">Sem meta cadastrada</div>'}
@@ -371,9 +472,9 @@ function render(){
   const pend=S.fila.length;
   $('#demo').innerHTML=S.sess&&(S.msg||pend)?`<div class="demo">${esc(S.msg||(S.syncing?'Enviando '+pend+' registro(s)…':pend+' registro(s) aguardando envio.'))}</div>`:'';
   if(!S.sess){app.innerHTML=vLogin();$('#nav').innerHTML='';loginBtn();return}
-  const V={hoje:vHoje,clientes:vClientes,cliente:vCliente,visita:vVisita,ok:vOk,agenda:vAgenda,equipe:vEquipe};
+  const V={hoje:vHoje,clientes:vClientes,cliente:vCliente,visita:vVisita,ok:vOk,agenda:vAgenda,equipe:vEquipe,nao:vNao};
   app.innerHTML=(V[S.view]||vHoje)();
-  const tab=S.view==='cliente'?'clientes':S.view==='ok'?'visita':S.view;
+  const tab=S.view==='cliente'?'clientes':S.view==='ok'?'visita':S.view==='nao'?'hoje':S.view;
   $('#nav').innerHTML=[['hoje','Hoje','hoje'],['clientes','Clientes','clientes'],['visita','Visita','mais'],['agenda','Agenda','agenda'],S.sess.gestor?['equipe','Equipe','equipe']:['hist','KM','hist']].map(([v,t,i])=>v==='visita'?`<button class="fab" data-a="nova" aria-label="Nova visita"><i>${svg(i)}</i>${t}</button>`:`<button class="${tab===v?'on':''}" data-a="go" data-id="${v==='hist'?'hoje':v}">${svg(i)}${t}</button>`).join('');
 }
 function soft(){const a=document.activeElement;if(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)&&S.view!=='clientes'){S.pend=true;return}render()}
@@ -400,6 +501,13 @@ document.addEventListener('click',async e=>{
   else if(a==='filtro'){S.filtro=id;render()}
   else if(a==='nova'){const c=id&&S.cli.find(x=>x.id===id);S.v={cid:c?c.id:'',cnome:c?c.contatoNome:'',ctel:c?c.contatoTel:'',per:c?c.periodicidade||'':''};S.cid=c?c.id:S.cid;S.view='visita';scrollTo(0,0);render()}
   else if(a==='st'){S.v.status=id;render()}
+  else if(a==='rvis'){const p=S.rota.find(x=>x.id===id);if(!p)return;const cr=cidRota(p);
+    const c=S.cli.find(x=>x.roteiroId===p.id)||S.cli.find(x=>norm(x.nome)===norm(p.cliente)&&(!cr||x.cidade===cr));
+    S.v=c?{cid:c.id,cnome:c.contatoNome||'',ctel:c.contatoTel||'',per:c.periodicidade||'',rid:p.id}:{cid:'__novo',nn:p.cliente,ncid:cr,nend:[p.endereco,p.bairro].filter(Boolean).join(' – '),ntel:p.telefone||'',rid:p.id};
+    S.view='visita';scrollTo(0,0);render()}
+  else if(a==='rnao'){S.n={rid:id,motivo:'',obs:'',foto:[]};S.view='nao';scrollTo(0,0);render()}
+  else if(a==='nmot'){S.n.motivo=id;render()}
+  else if(a==='nsalvar')await salvarNao();
   else if(a==='ptab'){S.v.tab=+id;render()}
   else if(a==='repetir'){const lp=ultPedidos(S.vis)[S.v.cid];if(!lp)return;const q={},op={};let f=0;
     lp.pedido.itens.forEach(i=>{const k=i.msg+'|'+i.emb;if(PROD[k]){q[k]=(q[k]||0)+i.qtd;op[PROD[k].ci]=true}else f++});
@@ -428,7 +536,7 @@ async function salvarKm(a){
   }else{
     const v=parseInt(digits(S.kd.fim),10);if(!v)return toast('Informe o KM final.');if(v<k.kmIni)return toast('O KM final não pode ser menor que o inicial ('+nf(k.kmIni)+').');if(!arr(S.kd.ffim).length)return toast('Tire a foto do hodômetro.');
     S.busy=true;render();
-    try{const g=await gps();const {id,...r}=k;await put('km',k.id,{...r,gpsFim:g,kmFim:v,fotoFim:arr(S.kd.ffim)[0],fotosFim:arr(S.kd.ffim),hFim:Date.now()});S.kd={};toast('Dia encerrado: '+nf(v-k.kmIni)+' km.')}catch(e){toast('Erro ao salvar: '+(e.code||e.message))}
+    try{const g=await gps();const {id,...r}=k;await put('km',k.id,{...r,gpsFim:g,kmFim:v,fotoFim:arr(S.kd.ffim)[0],fotosFim:arr(S.kd.ffim),hFim:Date.now()});S.kd={};const rs=diaRota(d,S.vis,S.rota);toast('Dia encerrado: '+nf(v-k.kmIni)+' km'+(rs.meta||rs.abord?' · '+rs.abord+' abordagens · '+rs.pts+' pontos.':'.'))}catch(e){toast('Erro ao salvar: '+(e.code||e.message))}
   }
   S.busy=false;render();
 }
@@ -447,14 +555,16 @@ async function salvarVisita(){
   S.busy=true;render();
   try{
     const now=Date.now(),cid=novo?nid():c.id;
-    const base=novo?{uid:S.uid,nome:v.nn.trim(),cidade:v.ncid.trim(),endereco:(v.nend||'').trim(),telefoneLoja:(v.ntel||'').trim(),criado:now,nVisitas:0}:(({id,...r})=>r)(c);
+    const base=novo?{uid:S.uid,nome:v.nn.trim(),cidade:v.ncid.trim(),endereco:(v.nend||'').trim(),telefoneLoja:(v.ntel||'').trim(),criado:now,nVisitas:0,roteiroId:v.rid||null}:(({id,...r})=>r)(c);
     const pr=v.ptipo?{proxTipo:v.ptipo,proxData:v.pdata}:{proxTipo:null,proxData:null};
     const preco=v.status==='nv_preco';
     let pedido=null;if(v.status==='venda'&&P){const p=montaPedido(v.ped,tabIdx());if(p.itens.length){if((v.pcond||'').trim())p.cond=v.pcond.trim();pedido=p}}
     const g=await gps();if(!g)toast('Visita salva sem localização: ative o GPS e permita o acesso à localização.');
-    await put('visitas',nid(),{gps:g,uid:S.uid,clienteId:cid,clienteNome:base.nome,cidade:base.cidade,data:hoje(),ts:now,fotoFachada:arr(v.fachada)[0]||null,fotoVitrine:arr(v.vitrine)[0]||null,fotosFachada:arr(v.fachada),fotosVitrine:arr(v.vitrine),contatoNome:v.cnome.trim(),contatoTel:v.ctel.trim(),cargo:(v.cargo||'').trim(),status:v.status,obs:(v.obs||'').trim(),fornecedor:preco?v.forn.trim():null,precos:preco?v.precos.trim():null,pedido,...pr});
+    const par=v.rid&&S.rota.find(x=>x.id===v.rid),cg=par?confGps(par,g):null,rot=par?{roteiroId:par.id,rotaOk:cg.ok,rotaDist:cg.dist}:{};
+    const vobj={gps:g,uid:S.uid,clienteId:cid,clienteNome:base.nome,cidade:base.cidade,data:hoje(),ts:now,fotoFachada:arr(v.fachada)[0]||null,fotoVitrine:arr(v.vitrine)[0]||null,fotosFachada:arr(v.fachada),fotosVitrine:arr(v.vitrine),contatoNome:v.cnome.trim(),contatoTel:v.ctel.trim(),cargo:(v.cargo||'').trim(),status:v.status,obs:(v.obs||'').trim(),fornecedor:preco?v.forn.trim():null,precos:preco?v.precos.trim():null,pedido,...pr,...rot};
+    await put('visitas',nid(),vobj);
     await put('clientes',cid,{...base,status:v.status,ultima:now,contatoNome:v.cnome.trim(),contatoTel:v.ctel.trim(),nVisitas:(base.nVisitas||0)+1,periodicidade:v.per||base.periodicidade||null,ultPedido:pedido?now:(base.ultPedido||null),ultPedidoValor:pedido?pedido.total:(base.ultPedidoValor||null),fotoFachada:arr(v.fachada)[0]||base.fotoFachada||null,fotoVitrine:arr(v.vitrine)[0]||base.fotoVitrine||null,...pr});
-    S.ok={cid,nome:base.nome,ts:now,status:v.status,contato:v.cnome+' '+v.ctel,tel:v.ctel,pedido,local:base.endereco||base.cidade,...pr};S.v=null;S.view='ok';scrollTo(0,0);
+    S.ok={cid,nome:base.nome,ts:now,status:v.status,contato:v.cnome+' '+v.ctel,tel:v.ctel,pedido,local:base.endereco||base.cidade,...pr,rid:par?par.id:null,rotaOk:cg?cg.ok:null,rotaDist:cg?cg.dist:null,pts:ptsVis(vobj),comp:completo(vobj)};S.v=null;S.view='ok';scrollTo(0,0);
   }catch(e){toast('Não foi possível salvar: '+(e.code||e.message))}
   S.busy=false;render();
 }
@@ -475,7 +585,7 @@ async function onCred(r){
   try{
     const j=await api('login',{idToken:r.credential});
     const c=await idb.get('cache').catch(()=>null);
-    if(!c||c.email!==j.email){S.km=[];S.cli=[];S.vis=[];S.fila=[];await idb.set('fila',[])}
+    if(!c||c.email!==j.email){S.km=[];S.cli=[];S.vis=[];S.rota=[];S.fila=[];await idb.set('fila',[])}
     S.sess={token:j.token,email:j.email,nome:j.nome,gestor:!!j.gestor};await idb.set('sess',S.sess);
     S.uid=j.email;S.nome=j.nome;S.msg='';S.view='hoje';render();await carregar();sync();
   }catch(e){S.msg=e.message;render()}
@@ -484,9 +594,9 @@ async function sair(msg){S.sess=null;await idb.del('sess').catch(()=>{});S.msg=m
 async function carregar(){
   try{
     const j=await api('dados',{});
-    S.km=j.km||[];S.cli=j.clientes||[];S.vis=j.visitas||[];S.metas=j.metas||[];
+    S.km=j.km||[];S.cli=j.clientes||[];S.vis=j.visitas||[];S.metas=j.metas||[];S.rota=j.rota||[];S.regras=j.regras||null;S.fer=j.feriados||[];
     if(S.sess&&!!j.gestor!==!!S.sess.gestor){S.sess.gestor=!!j.gestor;idb.set('sess',S.sess).catch(()=>{})}
-    for(const op of S.fila)upLocal(op.col,op.id,op.obj);
+    for(const op of S.fila)aplicarOp(op);
     salvarCache();if(!S.fila.length)S.msg='';
   }catch(e){
     if(e.code==='auth')return sair('Sua sessão expirou. Entre novamente.');
@@ -494,13 +604,13 @@ async function carregar(){
   }
   soft();
 }
-const VERSAO='6';
+const VERSAO='7';
 async function init(){
   const mk=$('.mark small');if(mk)mk.textContent='v'+VERSAO+(P?' · preços '+P.vigencia:'');
   document.body.insertAdjacentHTML('beforeend','<datalist id="dl-cid">'+[...CIDS].sort((a,b)=>a.localeCompare(b,'pt-BR')).map(c=>'<option value="'+esc(c)+'">').join('')+'</datalist>');
   try{
     S.sess=await idb.get('sess')||null;S.fila=await idb.get('fila')||[];S.map=await idb.get('map')||{};
-    const c=await idb.get('cache');if(c&&S.sess&&c.email===S.sess.email){S.km=c.km||[];S.cli=c.cli||[];S.vis=c.vis||[];S.metas=c.metas||[]}
+    const c=await idb.get('cache');if(c&&S.sess&&c.email===S.sess.email){S.km=c.km||[];S.cli=c.cli||[];S.vis=c.vis||[];S.metas=c.metas||[];S.rota=c.rota||[];S.regras=c.regras||null;S.fer=c.fer||[]}
   }catch(e){}
   if(S.sess){S.uid=S.sess.email;S.nome=S.sess.nome}
   render();

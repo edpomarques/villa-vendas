@@ -116,3 +116,17 @@ h3.sec{margin:6px 0 10px;color:var(--copper)}
 .cax{display:flex;justify-content:space-between;font-size:12px;color:var(--mute);margin-top:4px}
 .hb{margin-bottom:10px}.hb .l1{display:flex;justify-content:space-between;gap:8px;font-size:14px}.hb small{color:var(--mute);font-size:12.5px}
 @media(max-width:380px){.mini{grid-template-columns:repeat(2,minmax(0,1fr))}}
+/* v7 – rota da semana e pontos */
+.stats.pts{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:10px}
+.stats.pts b{font-size:24px;color:var(--brand)}
+.parada .l1{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.parada .nm{font-weight:700;font-size:16.5px}
+.parada.feita{opacity:.78}
+.parada .obj{margin-top:8px;font-size:14px}.parada .obj summary{cursor:pointer;color:var(--copper);font-weight:600}
+.pacts{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px}
+.pacts .btn{margin:0;min-height:46px;font-size:15px;padding:0 8px}
+details.prox summary{cursor:pointer;list-style-position:inside}
+details.prox .card{border-style:dashed}
+.rotav{background:color-mix(in srgb,var(--coral) 10%,var(--card));border-color:color-mix(in srgb,var(--coral) 40%,var(--line));font-size:15px}
+.ganho{margin:14px auto 4px;font:600 15px Inter;color:var(--ok)}.ganho b{display:block;font:800 40px/1 Archivo;color:var(--ok)}
+.ganho.zero,.ganho.zero b{color:var(--mute)}
